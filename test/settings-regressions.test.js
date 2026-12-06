@@ -13,8 +13,13 @@ function loadService(name, globals = {}) {
 }
 
 test('saving a high hard minimum raises every following duration limit', async () => {
-  const values = { storiesHardMinSec: 60, storiesTargetMinSec: 90, storiesTargetMaxSec: 300, storiesHardMaxSec: 390 };
-  const testStore = { get: (key) => values[key], set: (key, value) => { values[key] = value; } };
+  let values = { storiesHardMinSec: 60, storiesTargetMinSec: 90, storiesTargetMaxSec: 300, storiesHardMaxSec: 390, appLanguage: 'ru' };
+  let reads = 0;
+  let writes = 0;
+  const testStore = {
+    get store() { reads++; return { ...values }; },
+    set store(value) { writes++; values = value; }
+  };
   const context = loadService('store.js', { testStore });
   vm.runInContext('storeInstance = testStore', context);
   await context.module.exports.saveSettings({ storiesHardMinSec: 500 });
@@ -22,6 +27,28 @@ test('saving a high hard minimum raises every following duration limit', async (
   assert.equal(values.storiesTargetMinSec, 500);
   assert.equal(values.storiesTargetMaxSec, 500);
   assert.equal(values.storiesHardMaxSec, 500);
+  assert.equal(values.appLanguage, 'ru');
+  assert.equal(reads, 1);
+  assert.equal(writes, 1);
+});
+
+test('invalid layout dimensions preserve prior values and unchanged settings skip the disk write', async () => {
+  let values = { bannerWidth: 300, subtitleX: 540, appTheme: 'dark' };
+  let writes = 0;
+  const testStore = {
+    get store() { return { ...values }; },
+    set store(value) { writes++; values = value; }
+  };
+  const context = loadService('store.js', { testStore });
+  vm.runInContext('storeInstance = testStore', context);
+  const { saveSettings } = context.module.exports;
+  await saveSettings({ bannerWidth: Infinity, subtitleX: null, appTheme: 'dark' });
+  assert.equal(writes, 0);
+  await saveSettings({ bannerWidth: 'invalid', subtitleX: 0, appTheme: 'light' });
+  assert.equal(writes, 1);
+  assert.equal(values.bannerWidth, 300);
+  assert.equal(values.subtitleX, 0);
+  assert.equal(values.appTheme, 'light');
 });
 
 test('renderer normalizes inverted duration settings in one pass', () => {

@@ -18,16 +18,17 @@
   }
 
   function setActive(component, index, scroll = true) {
-    if (!component.items.length) return;
-    if (!isEnabled(component.items[index])) return;
+    const item = component.items[index];
+    if (!isEnabled(item)) return;
 
-    component.items.forEach((item, itemIndex) => {
-      item.element.classList.toggle('is-active', itemIndex === index);
-    });
+    if (component.activeIndex !== index) {
+      component.items[component.activeIndex]?.element.classList.remove('is-active');
+      item.element.classList.add('is-active');
+    }
     component.activeIndex = index;
     if (component.menu.hidden) component.trigger.removeAttribute('aria-activedescendant');
-    else component.trigger.setAttribute('aria-activedescendant', component.items[index].element.id);
-    if (scroll) component.items[index].element.scrollIntoView({ block: 'nearest' });
+    else component.trigger.setAttribute('aria-activedescendant', item.element.id);
+    if (scroll) item.element.scrollIntoView({ block: 'nearest' });
   }
 
   function moveActive(component, direction) {
@@ -81,7 +82,7 @@
 
     element.addEventListener('pointerdown', (event) => event.preventDefault());
     element.addEventListener('pointermove', () => {
-      if (!disabled) setActive(component, itemIndex, false);
+      if (!disabled && component.activeIndex !== itemIndex) setActive(component, itemIndex, false);
     });
     element.addEventListener('click', (event) => {
       event.preventDefault();
@@ -225,6 +226,7 @@
   }
 
   function runTypeahead(component, key) {
+    if (component.menu.hidden) open(component);
     window.clearTimeout(component.typeaheadTimer);
     const normalizedKey = key.toLocaleLowerCase();
     const repeatedCharacter = component.typeaheadText
@@ -237,7 +239,6 @@
       component.typeaheadTimer = null;
     }, 700);
 
-    if (component.menu.hidden) open(component);
     const count = component.items.length;
     const start = component.activeIndex >= 0 ? component.activeIndex + 1 : 0;
     for (let offset = 0; offset < count; offset += 1) {
@@ -290,8 +291,12 @@
     component.refreshScheduled = true;
     queueMicrotask(() => {
       component.refreshScheduled = false;
-      rebuild(component);
-      if (!component.menu.hidden) positionMenu(component);
+      if (!component.select.isConnected) return;
+      if (component.menu.hidden) updateTrigger(component);
+      else {
+        rebuild(component);
+        positionMenu(component);
+      }
     });
   }
 
@@ -382,8 +387,19 @@
       attributeFilter: ['disabled', 'label', 'selected', 'hidden']
     });
 
-    rebuild(component);
+    updateTrigger(component);
     return component;
+  }
+
+  function disposeWithin(root) {
+    root.querySelectorAll('select').forEach((select) => {
+      const component = components.get(select);
+      if (!component) return;
+      close(component);
+      component.observer.disconnect();
+      component.menu.remove();
+      components.delete(select);
+    });
   }
 
   function mountAll(root = document) {
@@ -423,7 +439,7 @@
   }, true);
   window.addEventListener('resize', closeAll);
 
-  window.SharpSelect = { mountAll, refresh, refreshAll, closeAll };
+  window.SharpSelect = { mountAll, refresh, refreshAll, closeAll, disposeWithin };
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => mountAll(document), { once: true });
   } else {

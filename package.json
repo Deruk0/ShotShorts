@@ -1,15 +1,15 @@
 {
   "name": "shotshorts",
-  "version": "2.2.2",
+  "version": "2.3.0",
   "description": "ShotShorts - AI-powered short video generator from long videos with ADHD background footage",
   "scripts": {
     "test": "node --test test/*.test.js",
-    "app:start": "npm --workspace app start",
-    "app:check-resources": "npm --workspace app run check:resources",
-    "app:build": "npm --workspace app run build",
-    "app:build:dir": "npm --workspace app run build:dir",
-    "app:build:fast": "npm --workspace app run build:fast",
-    "app:build:portable": "npm --workspace app run build:portable"
+    "app:start": "npm --workspace app start --",
+    "app:check-resources": "npm --workspace app run check:resources --",
+    "app:build": "npm --workspace app run build --",
+    "app:build:dir": "npm --workspace app run build:dir --",
+    "app:build:fast": "npm --workspace app run build:fast --",
+    "app:build:portable": "npm --workspace app run build:portable --"
   },
   "repository": {
     "type": "git",
@@ -32,7 +32,22 @@
   ],
   "author": "Deruk0",
   "license": "MIT",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "workspaces": [
     "app"
-  ]
+  ],
+  "overrides": {
+    "app-builder-lib": {
+      "minimatch": "^11.0.10",
+      "tar": "^8.1.3",
+      "node-gyp": {
+        "tar": "^7.5.24"
+      }
+    },
+    "@electron/universal": {
+      "minimatch": "^11.0.10"
+    }
+  }
 }

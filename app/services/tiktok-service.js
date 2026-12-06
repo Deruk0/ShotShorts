@@ -2,11 +2,11 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
-const axios = require('axios');
 
 const REDIRECT_URI = 'http://127.0.0.1:8902/callback/';
 const API = 'https://open.tiktokapis.com/v2';
 const ACTIVE = new Set(['UPLOADING', 'PROCESSING_UPLOAD', 'PROCESSING_DOWNLOAD', 'UPLOAD_INTERRUPTED']);
+const TERMINAL = new Set(['PUBLISH_COMPLETE', 'FAILED']);
 
 function chunkPlan(size) {
   if (!Number.isSafeInteger(size) || size < 1 || size > 4 * 1024 ** 3) throw new Error('invalid_video_size');
@@ -72,6 +72,7 @@ function authorizeDesktop(clientKey, openExternal, signal) {
     if (signal.aborted) { abort(); return; }
     timer = setTimeout(() => finish(new Error('authorization_timeout')), 180000);
     server.listen(8902, '127.0.0.1', () => {
+      if (settled) return;
       const url = new URL('https://www.tiktok.com/v2/auth/authorize/');
       url.search = new URLSearchParams({ client_key: clientKey, response_type: 'code', scope: 'video.publish',
         redirect_uri: REDIRECT_URI, state, code_challenge: crypto.createHash('sha256').update(verifier).digest('hex'),
@@ -99,25 +100,42 @@ function createSecureStorage(filePath, safeStorage) {
   };
 }
 
-function createTikTokService({ storage, probe, openExternal, request = axios, authorize = authorizeDesktop, onProgress = () => {} }) {
+function createTikTokService({ storage, probe, openExternal, request = options => require('axios')(options), authorize = authorizeDesktop, onProgress = () => {} }) {
   let state;
   let loading;
   let controller;
-  let refreshing;
+  let operation;
+  let unsaved = false;
+  let stopped = false;
   const load = async () => {
-    if (!loading) loading = storage.read().then((value) => { state = value; });
-    await loading;
+    if (!state && !loading) loading = storage.read().then((value) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('credentials_unreadable');
+      state = value;
+    }).finally(() => { loading = null; });
+    if (loading) await loading;
     return state;
   };
-  const save = () => storage.write(state);
+  const save = async () => {
+    unsaved = true;
+    await storage.write(state);
+    unsaved = false;
+  };
   const snapshot = () => ({ clientKey: state.clientKey || '', hasSecret: !!state.clientSecret,
     connected: !!state.tokens, lastPost: state.lastPost || null, redirectUri: REDIRECT_URI });
   const run = async (work) => {
+    if (stopped) throw new Error('operation_cancelled');
     if (controller) throw new Error('operation_in_progress');
     controller = new AbortController();
-    try { await load(); return await work(controller.signal); }
-    catch (error) { if (controller.signal.aborted) throw new Error('operation_cancelled'); throw error; }
-    finally { controller = null; }
+    const { signal } = controller;
+    operation = (async () => {
+      await load();
+      if (unsaved) await save();
+      if (signal.aborted) throw new Error('operation_cancelled');
+      return work(signal);
+    })();
+    try { return await operation; }
+    catch (error) { if (signal.aborted) throw new Error('operation_cancelled'); throw error; }
+    finally { controller = null; operation = null; }
   };
   async function call(url, data, signal, token, form = false) {
     let response;
@@ -138,22 +156,20 @@ function createTikTokService({ storage, probe, openExternal, request = axios, au
     }
     return form ? body : body?.data;
   }
-  async function setTokens(tokens) {
-    if (!tokens?.access_token || !tokens.refresh_token || !tokens.scope?.split(',').includes('video.publish')) {
+  async function setTokens(tokens, resetPost = false) {
+    if (!tokens?.access_token || !tokens.refresh_token || typeof tokens.scope !== 'string' || !tokens.scope.split(',').includes('video.publish')) {
       throw new Error('video_publish_scope_required');
     }
+    if (resetPost) delete state.lastPost;
     state.tokens = { ...tokens, expiresAt: Date.now() + Number(tokens.expires_in) * 1000 };
     await save();
   }
   async function access(signal) {
     if (!state.tokens) throw new Error('account_not_connected');
     if (state.tokens.expiresAt > Date.now() + 60000) return state.tokens.access_token;
-    if (!refreshing) {
-      refreshing = call('/oauth/token/', { client_key: state.clientKey, client_secret: state.clientSecret,
-        grant_type: 'refresh_token', refresh_token: state.tokens.refresh_token }, signal, null, true)
-        .then(setTokens).finally(() => { refreshing = null; });
-    }
-    await refreshing;
+    const tokens = await call('/oauth/token/', { client_key: state.clientKey, client_secret: state.clientSecret,
+      grant_type: 'refresh_token', refresh_token: state.tokens.refresh_token }, signal, null, true);
+    await setTokens(tokens);
     return state.tokens.access_token;
   }
   const creatorInfo = async (signal) => call('/post/publish/creator_info/query/', {}, signal, await access(signal));
@@ -165,8 +181,9 @@ function createTikTokService({ storage, probe, openExternal, request = axios, au
       if (!clientKey || !clientSecret || clientKey.length > 256 || clientSecret.length > 512) throw new Error('credentials_required');
       if (clientKey !== state.clientKey || clientSecret !== state.clientSecret) {
         if (state.tokens) throw new Error('disconnect_before_configuring');
-        state = { clientKey, clientSecret };
-        await save();
+        const next = { clientKey, clientSecret };
+        await storage.write(next);
+        state = next;
       }
       return snapshot();
     }); },
@@ -175,9 +192,7 @@ function createTikTokService({ storage, probe, openExternal, request = axios, au
       const grant = await authorize(state.clientKey, openExternal, signal);
       const tokens = await call('/oauth/token/', { client_key: state.clientKey, client_secret: state.clientSecret,
         grant_type: 'authorization_code', ...grant }, signal, null, true);
-      const oldId = state.tokens?.open_id;
-      await setTokens(tokens);
-      if (oldId !== tokens.open_id) { delete state.lastPost; await save(); }
+      await setTokens(tokens, !tokens?.open_id || state.tokens?.open_id !== tokens.open_id);
       return { ...snapshot(), creator: await creatorInfo(signal) };
     }); },
     disconnect() { return run(async (signal) => {
@@ -190,7 +205,8 @@ function createTikTokService({ storage, probe, openExternal, request = axios, au
     }); },
     creator() { return run((signal) => creatorInfo(signal)); },
     publish(input) { return run(async (signal) => {
-      if (ACTIVE.has(state.lastPost?.status)) throw new Error('post_pending_check_status');
+      if (state.lastPost && !TERMINAL.has(state.lastPost.status)) throw new Error('post_pending_check_status');
+      if (input?.consent !== true) throw new Error('consent_required');
       if (!input || typeof input.filePath !== 'string' || !path.isAbsolute(input.filePath)) throw new Error('invalid_video_file');
       const mime = { '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm' }[path.extname(input.filePath).toLowerCase()];
       if (!mime) throw new Error('invalid_video_file');
@@ -201,8 +217,9 @@ function createTikTokService({ storage, probe, openExternal, request = axios, au
         const plan = chunkPlan(stat.size);
         const creator = await creatorInfo(signal);
         const info = postInfo(input, creator);
-        const media = await probe(input.filePath);
+        const media = await probe(input.filePath, signal);
         if (!media.hasVideo || !Number.isFinite(media.duration) || media.duration < 3 ||
+          !Number.isFinite(creator.max_video_post_duration_sec) ||
           media.duration > creator.max_video_post_duration_sec) throw new Error('invalid_video_duration');
         const token = await access(signal);
         const init = await call('/post/publish/video/init/', { post_info: info, source_info: {
@@ -250,12 +267,15 @@ function createTikTokService({ storage, probe, openExternal, request = axios, au
     status() { return run(async (signal) => {
       if (!state.lastPost) return null;
       const result = await call('/post/publish/status/fetch/', { publish_id: state.lastPost.publishId }, signal, await access(signal));
+      if ((!ACTIVE.has(result?.status) && !TERMINAL.has(result?.status)) ||
+        (result.publicaly_available_post_id != null && !Array.isArray(result.publicaly_available_post_id))) throw new Error('invalid_publish_response');
       state.lastPost = { ...state.lastPost, status: result.status, failReason: result.fail_reason || '',
         postIds: (result.publicaly_available_post_id || []).map(String) };
       await save();
       return state.lastPost;
     }); },
-    cancel() { controller?.abort(); }
+    cancel() { controller?.abort(); },
+    async stop() { stopped = true; controller?.abort(); await operation?.catch(() => {}); }
   };
 }
 

@@ -7,7 +7,6 @@ let outputFolderPath = null;
 let isProcessing = false;
 let cancelRequested = false;
 let progressCleanup = null;
-let processStartTime = null;
 let etaInterval = null;
 let uiLang = 'en';
 let subtitlePreviewInterval = null;
@@ -15,6 +14,7 @@ let subtitlePreviewChunks = [];
 let subtitlePreviewChunkIndex = 0;
 let bannerAspect = null;
 let bannerThumbnail = null;
+let bannerProbeRequest = 0;
 let etaEstimator = null;
 let reviewActive = false;       // cinema review screen is shown and waiting
 let reviewSubmitted = false;   // user already sent a decision, awaiting resume
@@ -548,7 +548,10 @@ const I18N = {
     tabs: { generator: 'Generator', settings: 'Settings' },
     status: { ready: 'Ready', processing: 'Processing…', done: 'Complete', error: 'Error', idle: 'Ready' },
     buttons: { generate: 'Generate Videos', cancel: 'Cancel', add: 'Add', createPreset: 'Create', savePreset: 'Save Current', deletePreset: 'Delete Preset', resetStats: 'Reset Statistics' },
-    warnings: { noKeys: 'Add AI providers, models and build the transcription & analysis chains in Settings before generating.' },
+    warnings: {
+      noKeys: 'Set up transcription and analysis models before generating Stories.',
+      noKeysCinema: 'Cinema can use cuts in videos without an audio track. Set up AI models for videos with audio.'
+    },
     labels: {
       modeTitle: 'Generation Mode',
       modeStories: 'Stories',
@@ -589,7 +592,7 @@ const I18N = {
       cinemaBgWidthLabel: 'ADHD Width (px)',
       cinemaBgHeightLabel: 'ADHD Height (px)',
       cinemaBgResetLayoutBtn: 'Reset Layout',
-      cinemaBgLayoutHint: 'The movie excerpt and the ADHD clip play in parallel, each in its own rectangle. Drag and stretch both rectangles in the live preview below (Transcript & Subtitles). The ADHD clips come from the background videos folder (Generator tab), play one after another without sound. Vertical Frame applies inside the movie rectangle.',
+      cinemaBgLayoutHint: 'Drag or resize the movie and background in the preview. Background clips come from the folder selected in Generator and play in order without sound.',
       cinemaPreviewMovieCaption: 'Movie',
       cinemaPreviewBgCaption: 'ADHD',
       previewDragHintCinema: 'movie & ADHD: drag to move · handles to resize',
@@ -606,7 +609,7 @@ const I18N = {
       sourcePlaceholder: 'Click to select the source audio or video file…',
       bgPlaceholder: 'Click to select the ADHD background videos folder…',
       outputPlaceholder: 'Click to select where to save generated videos…',
-      appLangTitle: 'App Language',
+      appLangTitle: 'Appearance',
       interfaceLangLabel: 'Interface Language',
       themeLabel: 'Color Theme',
       themeCurrentGroup: 'Current palettes',
@@ -667,7 +670,7 @@ const I18N = {
       proxyPort: 'Port',
       proxyUser: 'Username (optional)',
       proxyPass: 'Password (optional)',
-      subtitlesTitle: 'Transcript & Subtitles',
+      subtitlesTitle: 'Subtitles',
       subStyle: 'Style Preset',
       subModel: 'Model Quality',
       subLanguage: 'Language',
@@ -684,7 +687,7 @@ const I18N = {
       subKaraokeWord: 'Word highlight',
       subKaraokeMode: 'Karaoke Effect',
       subCustomPos: 'Custom position (drag in preview)',
-      subCustomPosHint: 'Drag the text in the live preview; the corner handle scales it proportionally (both axes together). While enabled, Position and Vertical Margin above are ignored.',
+      subCustomPosHint: 'Drag the text to place it. Use the corner handle to change its size.',
       subHint: 'The transcript is generated once with the selected transcription model and then reused for subtitles and story analysis.',
       bannerTitle: 'Ad Banner',
       bannerPlaceholder: 'Click to select a banner image or short video…',
@@ -719,7 +722,10 @@ const I18N = {
     tabs: { generator: 'Генератор', settings: 'Настройки' },
     status: { ready: 'Готово', processing: 'Обработка…', done: 'Завершено', error: 'Ошибка', idle: 'Готово' },
     buttons: { generate: 'Создать видео', cancel: 'Отмена', add: 'Добавить', createPreset: 'Создать', savePreset: 'Сохранить текущие', deletePreset: 'Удалить пресет', resetStats: 'Сбросить статистику' },
-    warnings: { noKeys: 'Добавь провайдеров и модели, собери цепочки транскрибации и анализа в настройках перед запуском.' },
+    warnings: {
+      noKeys: 'Настрой модели транскрибации и анализа перед запуском Stories.',
+      noKeysCinema: 'В видео без звуковой дорожки Cinema найдёт монтажные склейки. Для видео со звуком настрой модели ИИ.'
+    },
     labels: {
       modeTitle: 'Режим генерации',
       modeStories: 'Истории',
@@ -760,7 +766,7 @@ const I18N = {
       cinemaBgWidthLabel: 'Ширина СДВГ (px)',
       cinemaBgHeightLabel: 'Высота СДВГ (px)',
       cinemaBgResetLayoutBtn: 'Сбросить раскладку',
-      cinemaBgLayoutHint: 'Отрывок фильма и СДВГ-ролик идут параллельно, каждый в своём прямоугольнике. Тащи и растягивай оба прямоугольника в живом превью ниже (раздел «Транскрибация и субтитры»). СДВГ-ролики берутся из папки фоновых видео (вкладка «Генератор»), сменяют друг друга и играют без звука. «Вертикальный кадр» применяется внутри прямоугольника фильма.',
+      cinemaBgLayoutHint: 'Перетаскивай фильм и фон в предпросмотре, чтобы настроить их положение и размер. Фоновые ролики из папки в «Генераторе» идут по очереди без звука.',
       cinemaPreviewMovieCaption: 'Фильм',
       cinemaPreviewBgCaption: 'СДВГ',
       previewDragHintCinema: 'фильм и СДВГ: тащи чтобы двигать · точки чтобы растянуть',
@@ -777,7 +783,7 @@ const I18N = {
       sourcePlaceholder: 'Нажми, чтобы выбрать исходный аудио- или видеофайл…',
       bgPlaceholder: 'Нажми, чтобы выбрать папку с ADHD-фонами…',
       outputPlaceholder: 'Нажми, чтобы выбрать папку сохранения…',
-      appLangTitle: 'Язык приложения',
+      appLangTitle: 'Оформление',
       interfaceLangLabel: 'Язык интерфейса',
       themeLabel: 'Цветовая тема',
       themeCurrentGroup: 'Текущие палитры',
@@ -838,7 +844,7 @@ const I18N = {
       proxyPort: 'Порт',
       proxyUser: 'Логин (необязательно)',
       proxyPass: 'Пароль (необязательно)',
-      subtitlesTitle: 'Расшифровка и субтитры',
+      subtitlesTitle: 'Субтитры',
       subStyle: 'Стиль',
       subModel: 'Качество модели',
       subLanguage: 'Язык',
@@ -855,7 +861,7 @@ const I18N = {
       subKaraokeWord: 'Подсветка слов',
       subKaraokeMode: 'Эффект караоке',
       subCustomPos: 'Своя позиция (перетаскивай в превью)',
-      subCustomPosHint: 'Перетаскивай текст прямо в живом предпросмотре; угловая точка масштабирует его пропорционально (сразу обе оси). Пока включено, Позиция и Вертикальный отступ выше не используются.',
+      subCustomPosHint: 'Перетащи текст в нужное место. Потяни за угол, чтобы изменить размер.',
       subHint: 'Расшифровка делается один раз выбранной моделью транскрибации и потом переиспользуется для субтитров и анализа.',
       bannerTitle: 'Рекламный баннер',
       bannerPlaceholder: 'Нажми, чтобы выбрать фото или короткое видео баннера…',
@@ -894,11 +900,14 @@ function t(path) {
 }
 
 function applyTranslations() {
+  document.documentElement.lang = uiLang === 'ru' ? 'ru' : 'en';
+  window.SatisfyingPanel?.translate();
   window.TikTokQueuePanel?.setLanguage(uiLang);
   window.TikTokPanel?.setLanguage(uiLang);
-  const tabs = $$('.nav-tab');
-  if (tabs[0]) tabs[0].textContent = t('tabs.generator');
-  if (tabs[1]) tabs[1].textContent = t('tabs.settings');
+  $('[data-tab="generator"]').textContent = t('tabs.generator');
+  $('[data-tab="settings"]').textContent = t('tabs.settings');
+  $('#settings-menu').setAttribute('aria-label', uiLang === 'ru' ? 'Разделы настроек' : 'Settings pages');
+  updateSceneMode();
   const st = $('#status-text');
   if (st && (!st.textContent || st.textContent === 'Ready' || st.textContent === 'Готово')) st.textContent = t('status.ready');
   $('#btn-generate').textContent = t('buttons.generate');
@@ -907,7 +916,7 @@ function applyTranslations() {
   $('#btn-save-preset').textContent = t('buttons.savePreset');
   $('#btn-delete-preset').textContent = t('buttons.deletePreset');
   $('#btn-reset-stats').textContent = t('buttons.resetStats');
-  $('#no-keys-warning').textContent = t('warnings.noKeys');
+  updateNoKeysWarning();
   const modeTitle = $('#txt-mode-title'); if (modeTitle) modeTitle.textContent = t('labels.modeTitle');
   const modeStoriesBtn = $('#mode-stories'); if (modeStoriesBtn) modeStoriesBtn.textContent = t('labels.modeStories');
   const modeCinemaBtn = $('#mode-cinema'); if (modeCinemaBtn) modeCinemaBtn.textContent = t('labels.modeCinema');
@@ -1024,7 +1033,6 @@ function applyTranslations() {
   const bta = $('#btn-chain-tc-add'); if (bta) bta.textContent = t('labels.chainAdd');
   const baa = $('#btn-chain-ac-add'); if (baa) baa.textContent = t('labels.chainAdd');
   const chh = $('#chains-hint'); if (chh) chh.textContent = t('labels.chainHint');
-  const nkw = $('#no-keys-warning'); if (nkw) nkw.textContent = t('warnings.noKeys');
   const pt = $('#txt-proxy-title'); if (pt) pt.textContent = t('labels.proxyTitle');
   const ep = $('#txt-enable-proxy'); if (ep) ep.textContent = t('labels.enable');
   const es = $('#txt-enable-subtitles'); if (es) es.textContent = t('labels.enable');
@@ -1108,6 +1116,9 @@ async function loadSettings() {
         settings[key] = null;
       }
     });
+    const mode = currentGenerationMode();
+    const preset = settings.presets.find(item => item.id === settings.activePresetId && presetMode(item) === mode);
+    if (preset) settings[activePresetIdKey(mode)] ||= preset.id;
     syncActivePresetIdAlias();
   } catch (err) {
     console.error('Failed to load settings:', err);
@@ -1119,7 +1130,6 @@ async function saveSettings() {
   try {
     updateActivePresetSnapshot();
     await window.api.saveSettings(settings);
-    renderPresets();
   } catch (err) {
     console.error('Failed to save settings:', err);
   }
@@ -1368,7 +1378,12 @@ function activePresetIdKey(mode) {
 
 function presetsForCurrentMode() {
   const mode = currentGenerationMode();
-  return normalizePresets(settings.presets).filter((preset) => presetMode(preset) === mode);
+  return (settings.presets || []).filter((preset) => presetMode(preset) === mode);
+}
+
+function activePresetForMode(presets = presetsForCurrentMode()) {
+  const activeId = settings[activePresetIdKey(currentGenerationMode())];
+  return presets.find(preset => preset.id === activeId) || presets[0];
 }
 
 function syncActivePresetIdAlias() {
@@ -1381,8 +1396,6 @@ function renderPresets() {
   const select = $('#preset-select');
   if (!select) return;
 
-  const allPresets = normalizePresets(settings.presets);
-  settings.presets = allPresets;
   const visible = presetsForCurrentMode();
   select.innerHTML = '';
 
@@ -1401,16 +1414,8 @@ function renderPresets() {
   });
 
   const idKey = activePresetIdKey(currentGenerationMode());
-  const activeId = settings[idKey];
-  if (activeId && visible.some((preset) => preset.id === activeId)) {
-    select.value = activeId;
-  } else if (visible.length > 0) {
-    settings[idKey] = visible[0].id;
-    select.value = visible[0].id;
-  } else {
-    settings[idKey] = null;
-    select.value = '';
-  }
+  settings[idKey] = activePresetForMode(visible)?.id || null;
+  select.value = settings[idKey] || '';
   syncActivePresetIdAlias();
 
   const hasActive = !!settings[idKey];
@@ -1451,35 +1456,31 @@ async function saveCurrentPreset() {
   renderPresets();
 }
 
-async function applyPreset(id) {
-  if (!id) {
-    settings[activePresetIdKey(currentGenerationMode())] = null;
-    syncActivePresetIdAlias();
-    await saveSettings();
-    renderPresets();
-    return;
-  }
-
-  const presets = normalizePresets(settings.presets);
-  const preset = presets.find((item) => item.id === id);
-  if (!preset) return;
-
-  // Presets are per-mode: a preset saved in another mode never applies here.
-  if (presetMode(preset) !== currentGenerationMode()) return;
-
+function restorePresetSettings(preset) {
   settings = {
     ...settings,
     ...DEFAULT_SETTINGS,
     ...preset.settings,
-    presets,
+    presets: settings.presets,
     activePresetId: preset.id
   };
   settings[activePresetIdKey(currentGenerationMode())] = preset.id;
+}
 
-  sourcePath = preset.paths?.sourcePath || null;
-  bgFolderPath = preset.paths?.bgFolderPath || null;
-  outputFolderPath = preset.paths?.outputFolderPath || null;
+function restorePresetPaths(paths) {
+  sourcePath = paths?.sourcePath || null;
+  bgFolderPath = paths?.bgFolderPath || null;
+  outputFolderPath = paths?.outputFolderPath || null;
+}
 
+async function applyPreset(id) {
+  const preset = presetsForCurrentMode().find(item => item.id === id);
+  if (!preset) return;
+
+  restorePresetSettings(preset);
+  restorePresetPaths(preset.paths);
+  bannerAspect = null;
+  bannerThumbnail = null;
   syncSettingsToControls();
   applyTranslations();
   refreshBannerProbe();
@@ -1516,16 +1517,62 @@ $$('.nav-tab').forEach(tab => {
     $$('.nav-tab').forEach(t => t.classList.remove('active'));
     tab.classList.add('active');
     const target = tab.dataset.tab;
-    $('#tab-generator').style.display = target === 'generator' ? '' : 'none';
-    $('#tab-settings').style.display = target === 'settings' ? '' : 'none';
-    $('#tab-tiktok').style.display = target === 'tiktok' ? '' : 'none';
+    $$('.app-layout > .tab-content').forEach(panel => {
+      panel.style.display = panel.id === 'tab-' + target ? '' : 'none';
+    });
+    window.SatisfyingPanel?.refresh();
+    syncSubtitlePreviewPlayback();
     if (target === 'tiktok') window.TikTokPanel?.refresh();
     if (target === 'tiktok') window.TikTokQueuePanel?.refresh();
-    // The Settings tab is hidden at startup, so preview stage sizes are 0
-    // until it is opened for the first time — rescale once it becomes visible.
-    if (target === 'settings') syncSharedPreviewFrame();
   });
 });
+
+function openSettingsPage(name) {
+  $$('[data-settings-target]').forEach(button => {
+    if (button.dataset.settingsTarget === name) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  });
+  $$('[data-settings-page]').forEach(page => { page.hidden = page.dataset.settingsPage !== name; });
+  $('#settings-pages').scrollTop = 0;
+  const tab = $('[data-tab="settings"]');
+  if (!tab.classList.contains('active')) tab.click();
+  else {
+    window.SatisfyingPanel?.refresh();
+    syncSubtitlePreviewPlayback();
+  }
+}
+
+$$('[data-settings-target]').forEach(button => {
+  button.addEventListener('click', () => openSettingsPage(button.dataset.settingsTarget));
+});
+
+$$('[data-open-settings]').forEach(button => {
+  button.addEventListener('click', () => {
+    if (button.dataset.openTool) selectSceneTool(button.dataset.openTool);
+    openSettingsPage(button.dataset.openSettings);
+  });
+});
+
+function selectSceneTool(tool) {
+  $('#tab-scene').dataset.tool = tool;
+  $$('[data-scene-tool]').forEach(button => {
+    button.setAttribute('aria-pressed', String(button.dataset.sceneTool === tool));
+  });
+  $$('[data-scene-panel]').forEach(panel => { panel.hidden = panel.dataset.scenePanel !== tool; });
+  window.SatisfyingPanel?.refresh();
+}
+
+$$('[data-scene-tool]').forEach(button => {
+  button.addEventListener('click', () => selectSceneTool(button.dataset.sceneTool));
+});
+
+function updateSceneMode() {
+  const isCinema = currentGenerationMode() === 'cinema';
+  $('#scene-mode').textContent = t(isCinema ? 'labels.modeCinema' : 'labels.modeStories');
+  $('#scene-tools').setAttribute('aria-label', uiLang === 'ru' ? 'Слои сцены' : 'Scene layers');
+  $('[data-scene-tool="cinema"]').hidden = !isCinema;
+  if (!isCinema && $('#tab-scene').dataset.tool === 'cinema') selectSceneTool('loops');
+}
 
 // ===== WINDOW CONTROLS =====
 $('#btn-minimize').addEventListener('click', () => window.api.minimizeWindow());
@@ -1538,6 +1585,7 @@ $('#pick-source').addEventListener('click', async () => {
   if (p) { sourcePath = p; $('#source-label').textContent = p; $('#source-label').className = 'path'; }
   if (p && settings.activePresetId) saveSettings();
   updateGenerateBtn();
+  window.SatisfyingPanel?.refresh();
 });
 
 $('#pick-background').addEventListener('click', async () => {
@@ -1545,6 +1593,7 @@ $('#pick-background').addEventListener('click', async () => {
   if (p) { bgFolderPath = p; $('#bg-label').textContent = p; $('#bg-label').className = 'path'; }
   if (p && settings.activePresetId) saveSettings();
   updateGenerateBtn();
+  window.SatisfyingPanel?.refresh();
 });
 
 $('#pick-output').addEventListener('click', async () => {
@@ -1572,24 +1621,29 @@ function applyGenerationModeUi() {
   // Background videos serve stories mode AND cinema mode with the parallel
   // ADHD layer enabled; plain cinema renders the movie's own frames only.
   const bgSection = $('#bg-section');
-  if (bgSection) bgSection.style.display = (!isCinema || settings.cinemaBgEnabled === true) ? '' : 'none';
+  if (bgSection) bgSection.style.display = (!isCinema || isCinemaBgActive()) ? '' : 'none';
   // Each mode's settings section is visible only when that mode is active —
   // no duplicated length controls from the other mode.
   const storiesSection = $('#stories-length-section');
   if (storiesSection) storiesSection.style.display = isCinema ? 'none' : '';
   const cinemaSection = $('#cinema-length-section');
   if (cinemaSection) cinemaSection.style.display = isCinema ? '' : 'none';
+  updateSceneMode();
   updateCinemaBgPreview();
-  syncActivePresetIdAlias();
-  renderPresets();
   updateGenerateBtn();
+  window.SatisfyingPanel?.refresh();
 }
 
 function setGenerationMode(mode) {
   const normalized = mode === 'cinema' ? 'cinema' : 'stories';
   if (currentGenerationMode() === normalized) return;
+  updateActivePresetSnapshot();
   settings.generationMode = normalized;
+  const preset = activePresetForMode();
+  if (preset) return applyPreset(preset.id);
+
   applyGenerationModeUi();
+  renderPresets();
   saveSettings();
 }
 
@@ -1608,6 +1662,7 @@ $('#cinema-scene-count').addEventListener('change', () => {
 
 $('#cinema-fill-mode').addEventListener('change', () => {
   settings.cinemaFillMode = $('#cinema-fill-mode').value === 'blur' ? 'blur' : 'crop';
+  window.SatisfyingPanel?.refresh();
   saveSettings();
 });
 
@@ -1631,7 +1686,8 @@ function setCinemaBgFieldsExpanded(on) {
 }
 
 function isCinemaBgActive() {
-  return currentGenerationMode() === 'cinema' && settings.cinemaBgEnabled === true;
+  return currentGenerationMode() === 'cinema' && settings.cinemaBgEnabled === true
+    && !window.SatisfyingPanel?.active();
 }
 
 // Position both rectangles in the shared 1080x1920 preview frame; the same
@@ -1715,11 +1771,12 @@ $('#cinema-bg-canvas-fill').addEventListener('change', () => {
 $('#cinema-bg-layer-order').addEventListener('change', () => {
   settings.cinemaBgLayerOrder = normalizeCinemaBgLayerOrderLocal($('#cinema-bg-layer-order').value);
   updateCinemaBgPreview();
+  window.SatisfyingPanel?.refresh();
   saveSettings();
 });
 
 // Size inputs mirror the banner width/height fields: drag also updates them.
-$('#cinema-clip-width').addEventListener('input', () => {
+$('#cinema-clip-width').addEventListener('change', () => {
   const raw = Number($('#cinema-clip-width').value || 0);
   if (!Number.isFinite(raw) || raw <= 0) return;
   const width = clampBannerSize(raw, BANNER_MAX_WIDTH);
@@ -1733,7 +1790,7 @@ $('#cinema-clip-width').addEventListener('input', () => {
   saveSettings();
 });
 
-$('#cinema-clip-height').addEventListener('input', () => {
+$('#cinema-clip-height').addEventListener('change', () => {
   const raw = Number($('#cinema-clip-height').value || 0);
   if (!Number.isFinite(raw) || raw <= 0) return;
   const width = clampBannerSize(settings.cinemaClipWidth || 1080, BANNER_MAX_WIDTH);
@@ -1747,7 +1804,7 @@ $('#cinema-clip-height').addEventListener('input', () => {
   saveSettings();
 });
 
-$('#cinema-bg-width').addEventListener('input', () => {
+$('#cinema-bg-width').addEventListener('change', () => {
   const raw = Number($('#cinema-bg-width').value || 0);
   if (!Number.isFinite(raw) || raw <= 0) return;
   const width = clampBannerSize(raw, BANNER_MAX_WIDTH);
@@ -1761,7 +1818,7 @@ $('#cinema-bg-width').addEventListener('input', () => {
   saveSettings();
 });
 
-$('#cinema-bg-height').addEventListener('input', () => {
+$('#cinema-bg-height').addEventListener('change', () => {
   const raw = Number($('#cinema-bg-height').value || 0);
   if (!Number.isFinite(raw) || raw <= 0) return;
   const width = clampBannerSize(settings.cinemaBgWidth || 1080, BANNER_MAX_WIDTH);
@@ -1782,13 +1839,14 @@ $('#btn-reset-cinema-bg-layout').addEventListener('click', () => {
 // Drag/resize for one preview rectangle (banner-style move + e/s/se handles,
 // snap guides, min-visible clamp). The corner handle stretches both axes
 // independently — layout regions have no aspect lock.
-function makeCinemaRectDraggable(itemId, readRect, writeRect) {
+function makeCinemaRectDraggable(itemId, readRect, writeRect, isActive = isCinemaBgActive, update = updateCinemaBgPreview, guideId) {
   const item = $(itemId);
   if (!item) return;
+  const guide = guideId ? $(guideId) : null;
   let dragState = null;
 
-  item.addEventListener('pointerdown', (e) => {
-    if (!isCinemaBgActive()) return;
+  const beginDrag = (e) => {
+    if (!isActive() || e.button !== 0 || isProcessing) return;
     e.preventDefault();
     e.stopPropagation();
     const handle = e.target.closest ? e.target.closest('.banner-handle') : null;
@@ -1806,7 +1864,9 @@ function makeCinemaRectDraggable(itemId, readRect, writeRect) {
       scale
     };
     item.classList.add('dragging');
-  });
+  };
+  item.addEventListener('pointerdown', beginDrag);
+  guide?.addEventListener('pointerdown', beginDrag);
 
   window.addEventListener('pointermove', (e) => {
     if (!dragState) return;
@@ -1828,15 +1888,17 @@ function makeCinemaRectDraggable(itemId, readRect, writeRect) {
       const pos = clampBannerPos(st.origX, st.origY, width, height);
       writeRect({ x: pos.x, y: pos.y, width, height });
     }
-    updateCinemaBgPreview();
+    update();
   });
 
-  window.addEventListener('pointerup', () => {
+  const finishDrag = () => {
     if (!dragState) return;
     dragState = null;
     item.classList.remove('dragging');
     saveSettings();
-  });
+  };
+  window.addEventListener('pointerup', finishDrag);
+  window.addEventListener('pointercancel', finishDrag);
 }
 
 makeCinemaRectDraggable(
@@ -2020,9 +2082,10 @@ function bothModelsCustom() {
   return isChainResolvable(settings.transcriptionChain) && isChainResolvable(settings.analysisChain);
 }
 
-function updateNoKeysWarning() {
-  const missing = !bothModelsCustom();
-  $('#no-keys-warning').style.display = missing ? '' : 'none';
+function updateNoKeysWarning(modelsReady = bothModelsCustom()) {
+  const warning = $('#no-keys-warning');
+  warning.textContent = t(currentGenerationMode() === 'cinema' ? 'warnings.noKeysCinema' : 'warnings.noKeys');
+  warning.style.display = modelsReady ? 'none' : '';
 }
 
 function updateListCounts() {
@@ -2427,7 +2490,7 @@ $('#proxy-toggle').addEventListener('change', () => {
 });
 
 ['proxy-host', 'proxy-port', 'proxy-user', 'proxy-pass'].forEach(id => {
-  $(`#${id}`).addEventListener('input', updateProxySettings);
+  $(`#${id}`).addEventListener('change', updateProxySettings);
 });
 $('#proxy-type').addEventListener('change', updateProxySettings);
 
@@ -2476,11 +2539,6 @@ function setContainerControlsDisabled(containerId, disabled) {
   const container = $(containerId);
   if (!container) return;
   container.querySelectorAll('input, select, button').forEach(el => {
-    if (containerId === '#subtitle-fields' && !disabled) {
-      if (el.closest('#subtitle-karaoke-modes') || el.id === 'karaoke-mode-highlight' || el.id === 'karaoke-mode-box' || el.id === 'karaoke-mode-caps') {
-        return;
-      }
-    }
     el.disabled = disabled;
   });
   window.SharpSelect?.refresh(container);
@@ -2502,12 +2560,14 @@ function updateKaraokeFieldsState() {
 }
 
 function setSubtitleFieldsExpanded(on) {
-  const fields = $('#subtitle-fields');
-  if (!fields) return;
-  fields.style.display = '';
-  fields.style.opacity = on ? '1' : '0.4';
-  fields.style.pointerEvents = on ? 'auto' : 'none';
-  setContainerControlsDisabled('#subtitle-fields', !on);
+  $('#subtitles-toggle-settings').checked = on;
+  for (const selector of ['#subtitle-fields', '#subtitle-format-fields']) {
+    const fields = $(selector);
+    fields.style.opacity = on ? '1' : '0.4';
+    fields.style.pointerEvents = on ? 'auto' : 'none';
+    setContainerControlsDisabled(selector, !on);
+  }
+  if (on) setSubtitleCustomPosUi(isSubtitleFreePosActive());
 }
 
 // ===== SETTINGS: BANNER =====
@@ -2559,6 +2619,7 @@ function setBannerFieldsExpanded(on) {
   fields.style.opacity = on ? '1' : '0.4';
   fields.style.pointerEvents = on ? 'auto' : 'none';
   setContainerControlsDisabled('#banner-fields', !on);
+  syncBannerLabel();
 }
 
 function syncBannerLabel() {
@@ -2572,10 +2633,9 @@ function syncBannerLabel() {
       label.className = 'label';
     }
   }
-  const removeBtn = $('#btn-remove-banner');
-  if (removeBtn) removeBtn.disabled = !settings.bannerPath || isProcessing;
-  const resetBtn = $('#btn-reset-banner');
-  if (resetBtn) resetBtn.disabled = !settings.bannerPath || isProcessing;
+  const disabled = !settings.bannerPath || !$('#banner-toggle').checked || isProcessing;
+  $('#btn-remove-banner').disabled = disabled;
+  $('#btn-reset-banner').disabled = disabled;
 }
 
 function bannerPreviewScale() {
@@ -2597,33 +2657,14 @@ function isBannerActive() {
   return !!$('#banner-toggle')?.checked && !!settings.bannerPath;
 }
 
-// Shared 1080x1920 preview frame: subtitles overlay + draggable banner item.
-// Visible when subtitles are enabled OR a banner is selected.
 function syncSharedPreviewFrame() {
-  const stage = $('#subtitle-preview-stage');
   const frame = $('#subtitle-preview-frame');
   const overlay = $('#subtitle-preview-overlay');
-  const card = document.querySelector('.subtitle-preview-card');
-  const dragHint = $('#preview-drag-hint');
-  if (!stage || !frame) return;
-
-  const subsOn = !!$('#subtitles-toggle')?.checked;
-  const bannerOn = isBannerActive();
-  const cinemaBgOn = isCinemaBgActive();
-
-  if (overlay) overlay.style.display = subsOn ? '' : 'none';
-  if (dragHint) dragHint.style.display = bannerOn ? '' : 'none';
-  const cinemaDragHint = $('#preview-drag-hint-cinema');
-  if (cinemaDragHint) cinemaDragHint.style.display = cinemaBgOn ? '' : 'none';
-
-  const expanded = subsOn || bannerOn || cinemaBgOn;
-  if (card) card.classList.toggle('collapsed', !expanded);
-  stage.style.display = expanded ? '' : 'none';
-
-  if (expanded) {
-    const scale = bannerPreviewScale();
-    if (scale > 0) frame.style.transform = `scale(${scale})`;
-  }
+  overlay.style.display = $('#subtitles-toggle').checked ? '' : 'none';
+  $('#preview-drag-hint').hidden = !isBannerActive();
+  $('#preview-drag-hint-cinema').hidden = !isCinemaBgActive();
+  const scale = bannerPreviewScale();
+  if (scale > 0) frame.style.transform = `scale(${scale})`;
 }
 
 function updateBannerPreview() {
@@ -2666,29 +2707,25 @@ async function probeBannerFile(filePath) {
   try {
     const res = await window.api.probeMedia(filePath, { chromaKey: settings.bannerChromaKey === true });
     if (!res || !res.success) throw new Error(res?.error || 'probe failed');
-    bannerAspect = res.height / res.width;
-    bannerThumbnail = res.thumbnail || null;
-    return true;
+    return res;
   } catch (err) {
     console.error('Banner probe failed:', err);
-    bannerAspect = null;
-    bannerThumbnail = null;
-    return false;
+    return null;
   }
 }
 
 async function refreshBannerProbe() {
-  if (settings.bannerPath) {
-    await probeBannerFile(settings.bannerPath);
-  } else {
-    bannerAspect = null;
-    bannerThumbnail = null;
-  }
+  const request = ++bannerProbeRequest;
+  const result = settings.bannerPath ? await probeBannerFile(settings.bannerPath) : null;
+  if (request !== bannerProbeRequest) return;
+  bannerAspect = result ? result.height / result.width : null;
+  bannerThumbnail = result?.thumbnail || null;
   syncBannerLabel();
   updateBannerPreview();
 }
 
 function removeBanner() {
+  bannerProbeRequest++;
   settings.bannerPath = '';
   bannerAspect = null;
   bannerThumbnail = null;
@@ -2727,8 +2764,11 @@ $('#banner-width').addEventListener('input', () => {
   const pos = clampBannerPos(settings.bannerX, settings.bannerY, width, height);
   settings.bannerX = pos.x;
   settings.bannerY = pos.y;
-  saveSettings();
   updateBannerPreview();
+});
+$('#banner-width').addEventListener('change', () => {
+  $('#banner-width').value = String(settings.bannerWidth);
+  saveSettings();
 });
 
 $('#banner-height').addEventListener('input', () => {
@@ -2740,8 +2780,11 @@ $('#banner-height').addEventListener('input', () => {
   const pos = clampBannerPos(settings.bannerX, settings.bannerY, width, height);
   settings.bannerX = pos.x;
   settings.bannerY = pos.y;
-  saveSettings();
   updateBannerPreview();
+});
+$('#banner-height').addEventListener('change', () => {
+  $('#banner-height').value = String(settings.bannerHeight);
+  saveSettings();
 });
 
 $('#banner-chroma-key').addEventListener('change', async () => {
@@ -2755,9 +2798,9 @@ $('#banner-opacity').addEventListener('input', () => {
   settings.bannerOpacity = val;
   const valEl = $('#banner-opacity-value');
   if (valEl) valEl.textContent = `${val}%`;
-  saveSettings();
   updateBannerPreview();
 });
+$('#banner-opacity').addEventListener('change', saveSettings);
 
 ['banner-mode', 'banner-interval-sec'].forEach((id) => {
   $(`#${id}`).addEventListener('change', () => {
@@ -2780,11 +2823,15 @@ $('#pick-banner').addEventListener('click', async () => {
     { name: 'All Files', extensions: ['*'] }
   ]);
   if (!p) return;
-  const ok = await probeBannerFile(p);
-  if (!ok) {
+  const request = ++bannerProbeRequest;
+  const result = await probeBannerFile(p);
+  if (request !== bannerProbeRequest) return;
+  if (!result) {
     window.alert(t('labels.bannerProbeError'));
     return;
   }
+  bannerAspect = result.height / result.width;
+  bannerThumbnail = result.thumbnail || null;
   settings.bannerPath = p;
   // Initial height follows the media aspect ratio; the user can stretch freely afterwards.
   settings.bannerHeight = bannerHeightFromAspect(clampBannerSize(settings.bannerWidth || 300, BANNER_MAX_WIDTH));
@@ -2884,6 +2931,12 @@ window.addEventListener('pointerup', () => {
 });
 
 
+$('#subtitles-toggle-settings').addEventListener('change', event => {
+  const toggle = $('#subtitles-toggle');
+  toggle.checked = event.target.checked;
+  toggle.dispatchEvent(new Event('change'));
+});
+
 $('#subtitles-toggle').addEventListener('change', () => {
   const on = $('#subtitles-toggle').checked;
   setSubtitleFieldsExpanded(on);
@@ -2929,16 +2982,16 @@ $('#subtitles-toggle').addEventListener('change', () => {
     settings.subtitleMaxLineMs = Number($('#subtitle-max-line-ms').value || 1200);
     settings.subtitleFontSize = Number($('#subtitle-font-size').value || 20);
     settings.subtitleMarginV = Number($('#subtitle-margin-v').value || 40);
-    saveSettings();
     updateSubtitlePreview();
   });
+  $(`#${id}`).addEventListener('change', saveSettings);
 });
 $('#subtitle-offset').addEventListener('input', () => {
   const val = $('#subtitle-offset').value;
   $('#subtitle-offset-value').textContent = val > 0 ? `+${val} ms` : `${val} ms`;
   settings.subtitleOffsetMs = Number(val);
-  saveSettings();
 });
+$('#subtitle-offset').addEventListener('change', saveSettings);
 $('#subtitle-karaoke').addEventListener('change', () => {
   updateKaraokeFieldsState();
   settings.subtitleKaraoke = !!$('#subtitle-karaoke').checked;
@@ -2983,11 +3036,20 @@ $('#subtitle-custom-pos').addEventListener('change', () => {
 let subtitleDragState = null;
 
 $('#subtitle-preview-overlay').addEventListener('pointerdown', (e) => {
-  if (!isSubtitleFreePosActive()) return;
+  if (!$('#subtitles-toggle').checked || e.button !== 0 || isProcessing) return;
   e.preventDefault();
   e.stopPropagation();
   const overlay = $('#subtitle-preview-overlay');
   const scale = bannerPreviewScale() || 1;
+  if (!isSubtitleFreePosActive()) {
+    const bounds = overlay.getBoundingClientRect();
+    const frame = $('#subtitle-preview-frame').getBoundingClientRect();
+    settings.subtitleX = Math.round((bounds.left + bounds.width / 2 - frame.left) / scale);
+    settings.subtitleY = Math.round((bounds.top + bounds.height / 2 - frame.top) / scale);
+    settings.subtitleCustomPos = $('#subtitle-custom-pos').checked = true;
+    setSubtitleCustomPosUi(true);
+    updateSubtitlePreview();
+  }
   if (e.target.closest && e.target.closest('#subtitle-preview-handle')) {
     // Corner handle: the text frame keeps its shape and scales
     // proportionally (both axes together) — mapped to font size.
@@ -3022,14 +3084,14 @@ window.addEventListener('pointermove', (e) => {
     const x = Math.max(0, Math.min(1080, st.origX + (e.clientX - st.startX) / st.scale));
     const y = Math.max(0, Math.min(1920, st.origY + (e.clientY - st.startY) / st.scale));
     const overlay = $('#subtitle-preview-overlay');
-    const bw = (overlay ? overlay.offsetWidth : 200) / st.scale;
-    const bh = (overlay ? overlay.offsetHeight : 60) / st.scale;
+    const bw = overlay.offsetWidth;
+    const bh = overlay.offsetHeight;
     // Snap guides work on top-left coordinates — convert center -> corner,
     // snap, then back so the invisible sticks match the banner's.
     settings.subtitleX = Math.round(Math.max(0, Math.min(1080, snapBannerCoord(x - bw / 2, bw, 1080) + bw / 2)));
     settings.subtitleY = Math.round(Math.max(0, Math.min(1920, snapBannerCoord(y - bh / 2, bh, 1920) + bh / 2)));
   } else if (st.mode === 'scale') {
-    const factor = (st.startW + (e.clientX - st.startX)) / st.startW;
+    const factor = 1 + (e.clientX - st.startX) / st.scale / st.startW;
     const size = Math.max(12, Math.min(72, Math.round(st.origSize * factor)));
     settings.subtitleFontSize = size;
     const sizeInput = $('#subtitle-font-size');
@@ -3038,12 +3100,14 @@ window.addEventListener('pointermove', (e) => {
   updateSubtitlePreview();
 });
 
-window.addEventListener('pointerup', () => {
+function finishSubtitleDrag() {
   if (!subtitleDragState) return;
   subtitleDragState = null;
   $('#subtitle-preview-overlay')?.classList.remove('dragging');
   saveSettings();
-});
+}
+window.addEventListener('pointerup', finishSubtitleDrag);
+window.addEventListener('pointercancel', finishSubtitleDrag);
 $('#app-language').addEventListener('change', () => {
   settings.appLanguage = $('#app-language').value;
   uiLang = settings.appLanguage || 'en';
@@ -3067,10 +3131,12 @@ function updateModelCount() {
 
 function updateGenerateBtn() {
   const modelsOk = bothModelsCustom();
+  updateNoKeysWarning(modelsOk);
   // The background folder is required for stories mode AND for cinema mode
   // with the parallel ADHD layer enabled.
-  const bgRequired = currentGenerationMode() === 'stories' || settings.cinemaBgEnabled === true;
-  const canStart = sourcePath && (!bgRequired || bgFolderPath) && outputFolderPath && modelsOk && !isProcessing;
+  const isCinema = currentGenerationMode() === 'cinema';
+  const bgRequired = !isCinema || isCinemaBgActive();
+  const canStart = sourcePath && (!bgRequired || bgFolderPath) && outputFolderPath && (modelsOk || isCinema) && !isProcessing;
   $('#btn-generate').disabled = !canStart;
 }
 
@@ -3081,7 +3147,7 @@ async function startGeneration() {
   isProcessing = true;
   cancelRequested = false;
   setControlsDisabled(true);
-  processStartTime = Date.now();
+  const startedAt = Date.now();
   const isCinema = currentGenerationMode() === 'cinema';
   etaEstimator = createEtaEstimator(stats.stageTimesMs || {}, { isCinema });
   etaEstimator.onEvent({ stage: 'extract', stagePercent: 0 });
@@ -3094,6 +3160,7 @@ async function startGeneration() {
   etaInterval = setInterval(updateEta, 1000);
 
   progressCleanup = window.api.onProgress((data) => {
+    if (cancelRequested) return;
     // Cinema review pause: the main process finished scene selection and is
     // waiting for the user's decision — render the review screen instead of
     // the generic progress step.
@@ -3108,6 +3175,7 @@ async function startGeneration() {
     const result = await window.api.startProcessing({
       sourceVideo: sourcePath,
       mode: currentGenerationMode(),
+      satisfying: settings.satisfying,
       cinemaSceneCount: Math.max(5, Math.min(20, Number(settings.cinemaSceneCount) || 10)),
       cinemaFillMode: settings.cinemaFillMode === 'blur' ? 'blur' : 'crop',
       cinemaTargetSec: clampCinemaTarget(settings.cinemaTargetSec),
@@ -3165,33 +3233,45 @@ async function startGeneration() {
       analysisChain: Array.isArray(settings.analysisChain) ? settings.analysisChain : []
     });
 
-    const renderTimeMs = Date.now() - processStartTime;
+    const outputFiles = result.outputFiles || [];
+    const count = outputFiles.length;
+    if (count) window.TikTokPanel?.setGeneratedFiles(outputFiles);
 
+    const messages = [];
+    if (result.reviewDeclinedAll) {
+      messages.push(uiLang === 'ru' ? 'Все сцены исключены' : 'All scenes excluded');
+    } else if (count || result.success) {
+      messages.push(uiLang === 'ru' ? `Готовых роликов: ${count}` : `Rendered clips: ${count}`);
+    }
+    if (result.subtitleFailures?.length) {
+      const clips = result.subtitleFailures.join(', ');
+      messages.push(uiLang === 'ru' ? `Не удалось создать субтитры для роликов ${clips}`
+        : `Subtitle generation failed for clips ${clips}`);
+    }
+    if (result.tiktokQueueError) {
+      messages.push(uiLang === 'ru' ? 'Не удалось сохранить план TikTok. Готовые видео остались в папке вывода.'
+        : 'Could not save the TikTok plan. Rendered videos remain in the output folder.');
+    }
     if (result.success) {
-      const count = result.outputFiles?.length || 0;
-      window.TikTokPanel?.setGeneratedFiles(result.outputFiles || []);
-      const elapsed = Date.now() - processStartTime;
-      recordStageHistory(elapsed, result.chunksProduced || result.storiesDetected || count || 0);
+      recordStageHistory(result.chunksProduced || result.storiesDetected || count);
       etaEstimator.complete();
       setStatus('done', 'Complete');
-      let doneMessage = result.reviewDeclinedAll
-        ? (uiLang === 'ru' ? 'Все сцены исключены — ничего не отрендерено' : 'All scenes excluded — nothing rendered')
-        : `Created ${count} video(s)`;
-      if (result.tiktokQueueError) doneMessage += uiLang === 'ru'
-        ? '\nНе удалось сохранить план TikTok. Готовые видео остались в папке вывода.'
-        : '\nCould not save the TikTok plan. Rendered videos remain in the output folder.';
-      showProgress('Done!', 100, doneMessage, { stage: 'finalize', stagePercent: 100 });
-      stats.totalVideos += count;
-      stats.totalRenderTimeMs += renderTimeMs;
-      stats.lastRun = new Date().toLocaleString();
-      saveStats();
-      renderStats();
+      showProgress('Done!', 100, messages.join('\n'), { stage: 'finalize', stagePercent: 100 });
     } else if (result.cancelled) {
       setStatus('idle', 'Ready');
-      showProgress('Cancelled', 0, 'Generation cancelled', { raw: true });
+      messages.unshift(uiLang === 'ru' ? 'Генерация остановлена' : 'Generation cancelled');
+      showProgress('Cancelled', etaEstimator.getPercent(), messages.join('\n'), { raw: true });
     } else {
       setStatus('error', 'Error');
-      showProgress('Error', 0, result.error || 'Unknown error', { raw: true });
+      messages.unshift(result.error || 'Unknown error');
+      showProgress('Error', etaEstimator.getPercent(), messages.join('\n'), { raw: true });
+    }
+    if (result.success || count) {
+      stats.totalVideos += count;
+      stats.totalRenderTimeMs += Date.now() - startedAt;
+      stats.lastRun = new Date().toLocaleString();
+      await saveStats();
+      renderStats();
     }
   } catch (err) {
     if (cancelRequested) {
@@ -3206,10 +3286,10 @@ async function startGeneration() {
     cancelRequested = false;
     hideCinemaReview();
     setControlsDisabled(false);
-    processStartTime = null;
     etaEstimator = null;
     if (etaInterval) { clearInterval(etaInterval); etaInterval = null; }
     if (progressCleanup) progressCleanup();
+    progressCleanup = null;
     $('#btn-generate').style.display = '';
     $('#btn-cancel').style.display = 'none';
     $('#btn-cancel').disabled = false;
@@ -3220,7 +3300,7 @@ async function startGeneration() {
 // Fold the observed per-stage wall times into the long-term history stored in
 // stats. Render gets an accurate per-chunk figure; length-dependent stages
 // (transcribe/analyze/scenes) are normalized to one minute of source material.
-function recordStageHistory(runTotalMs, chunkCount) {
+function recordStageHistory(chunkCount) {
   if (!etaEstimator) return;
   const durations = etaEstimator.collectStageDurations();
   const sourceMinutes = etaEstimator.getSourceMinutes();
@@ -3245,6 +3325,7 @@ function cancelGeneration() {
   if (!isProcessing || cancelRequested) return;
   cancelRequested = true;
   window.api.cancelProcessing();
+  hideCinemaReview();
   $('#btn-cancel').disabled = true;
   setStatus('processing', 'Processing…');
   showProgress('Cancelling…', etaEstimator ? etaEstimator.getPercent() : 0, 'Stopping current work…', { raw: true });
@@ -3357,7 +3438,11 @@ function showCinemaReview(scenes, message) {
   updateRenderBtn();
 
   if (message) showProgress('Review Scenes', 48, message, { stage: 'render', stagePercent: 0 });
-  $('#cinema-review-section').style.display = '';
+  const section = $('#cinema-review-section');
+  section.style.display = '';
+  $('[data-tab="generator"]').click();
+  section.scrollIntoView({ block: 'start' });
+  list.querySelector('.cinema-review-include input')?.focus({ preventScroll: true });
 }
 
 function hideCinemaReview() {
@@ -3373,8 +3458,8 @@ function collectSceneEdits() {
     const index = Number(card.dataset.index);
     const includeBox = card.querySelector('.cinema-review-include input');
     const bounds = card.querySelectorAll('.cinema-review-boundary input');
-    const startRaw = bounds.length > 0 ? Number(bounds[0].value) : NaN;
-    const endRaw = bounds.length > 1 ? Number(bounds[1].value) : NaN;
+    const startRaw = bounds[0]?.valueAsNumber;
+    const endRaw = bounds[1]?.valueAsNumber;
     edits.push({
       index,
       include: !!includeBox?.checked,
@@ -3405,19 +3490,22 @@ $('#btn-review-cancel').addEventListener('click', () => {
 function setControlsDisabled(disabled) {
   const selectors = [
     '#pick-source', '#pick-background', '#pick-output',
-    '#mode-stories', '#mode-cinema', '#cinema-scene-count', '#cinema-fill-mode', '#cinema-target-sec', '#cinema-max-sec',
+    '#mode-stories', '#mode-cinema', '#cinema-scene-count', '#cinema-fill-mode', '#cinema-target-sec',
+    '#cinema-min-sec', '#cinema-max-sec', '#cinema-max-enabled', '#cinema-review-enabled',
+    ...STORIES_LENGTH_FIELDS.map(({ input }) => input),
     '#cinema-bg-toggle', '#cinema-bg-canvas-fill', '#cinema-bg-layer-order',
     '#cinema-clip-width', '#cinema-clip-height', '#cinema-bg-width', '#cinema-bg-height', '#btn-reset-cinema-bg-layout',
     '#app-language', '#app-theme',
     '#preset-select', '#preset-name-input', '#btn-create-preset', '#btn-save-preset', '#btn-delete-preset',
     '#proxy-toggle',
     '#proxy-type', '#proxy-host', '#proxy-port', '#proxy-user', '#proxy-pass',
-    '#subtitles-toggle', '#subtitle-style', '#subtitle-language',
+    '#subtitles-toggle', '#subtitles-toggle-settings', '#subtitle-style', '#subtitle-language',
     '#subtitle-position', '#subtitle-words-per-line', '#subtitle-max-line-ms', '#subtitle-font-size', '#subtitle-font-family', '#subtitle-margin-v', '#subtitle-offset', '#subtitle-case', '#subtitle-karaoke',
     '#subtitle-custom-pos',
     '#karaoke-mode-highlight', '#karaoke-mode-box', '#karaoke-mode-caps',
     '#banner-toggle', '#pick-banner', '#banner-width', '#banner-height', '#banner-opacity', '#btn-reset-banner', '#btn-remove-banner',
-    '#banner-mode', '#banner-interval-sec',
+    '#banner-mode', '#banner-interval-sec', '#banner-chroma-key',
+    '#satisfying-enabled', '#satisfying-placement', '#satisfying-reset-frame', '#satisfying-divider', '#satisfying-batch',
     '#cm-provider', '#cm-name', '#cm-model', '#btn-add-model',
     '#cp-name', '#cp-url', '#cp-key', '#btn-add-provider',
     '#chain-tc-select', '#btn-chain-tc-add', '#chain-ac-select', '#btn-chain-ac-add',
@@ -3427,14 +3515,7 @@ function setControlsDisabled(disabled) {
   selectors.forEach(sel => {
     const el = $(sel);
     if (!el) return;
-    
-    if (['INPUT', 'SELECT', 'BUTTON'].includes(el.tagName)) {
-      el.disabled = disabled;
-    } else {
-      // For div pickers (source, background, output)
-      el.style.pointerEvents = disabled ? 'none' : 'auto';
-      el.style.opacity = disabled ? '0.5' : '1';
-    }
+    el.disabled = disabled;
   });
 
   // Also disable remove buttons for model tags
@@ -3448,8 +3529,10 @@ function setControlsDisabled(disabled) {
     $('#btn-create-preset').disabled = !$('#preset-name-input').value.trim();
     renderPresets();
     setContainerControlsDisabled('#proxy-fields', !$('#proxy-toggle').checked);
-    setContainerControlsDisabled('#subtitle-fields', !$('#subtitles-toggle').checked);
-    setContainerControlsDisabled('#cinema-bg-fields', !$('#cinema-bg-toggle').checked);
+    setSubtitleFieldsExpanded($('#subtitles-toggle').checked);
+    setCinemaBgFieldsExpanded($('#cinema-bg-toggle').checked);
+    setBannerFieldsExpanded($('#banner-toggle').checked);
+    $('#cinema-max-sec').disabled = !$('#cinema-max-enabled').checked;
     updateKaraokeFieldsState();
     $('#btn-add-provider').disabled = !(normalizeBaseUrlLocal($('#cp-url').value) && String($('#cp-key').value || '').trim());
     $('#btn-add-model').disabled = !String($('#cm-model').value || '').trim();
@@ -3533,13 +3616,8 @@ function paintProgress() {
 }
 
 function updateEta() {
-  if (!processStartTime || !etaEstimator) return;
+  if (!etaEstimator || cancelRequested) return;
   paintProgress();
-}
-
-function hideProgress() {
-  $('#progress-container').style.display = 'none';
-  $('#progress-eta').style.display = 'none';
 }
 
 function buildPreviewChunks(phrase, wordsPerLine) {
@@ -3577,6 +3655,21 @@ function renderPreviewChunk(textEl, phrase, karaoke, karaokeEffects = ['highligh
   } else {
     textEl.textContent = applyCase(current);
   }
+}
+
+function stopSubtitlePreview() {
+  clearInterval(subtitlePreviewInterval);
+  subtitlePreviewInterval = null;
+}
+
+function isSubtitlePreviewVisible() {
+  return !document.hidden && $('#tab-settings').style.display !== 'none'
+    && !$('#tab-scene').hidden && $('#subtitles-toggle').checked;
+}
+
+function syncSubtitlePreviewPlayback() {
+  if (isSubtitlePreviewVisible()) updateSubtitlePreview();
+  else stopSubtitlePreview();
 }
 
 function updateSubtitlePreview() {
@@ -3637,11 +3730,13 @@ function updateSubtitlePreview() {
   subtitlePreviewChunkIndex = subtitlePreviewChunkIndex % subtitlePreviewChunks.length;
   renderPreviewChunk(text, phrase, karaoke, karaokeEffects, caseName);
 
-  if (subtitlePreviewInterval) clearInterval(subtitlePreviewInterval);
-  subtitlePreviewInterval = setInterval(() => {
-    subtitlePreviewChunkIndex = (subtitlePreviewChunkIndex + 1) % subtitlePreviewChunks.length;
-    renderPreviewChunk(text, phrase, karaoke, karaokeEffects, caseName);
-  }, lineMs);
+  stopSubtitlePreview();
+  if (isSubtitlePreviewVisible() && subtitlePreviewChunks.length > 1) {
+    subtitlePreviewInterval = setInterval(() => {
+      subtitlePreviewChunkIndex = (subtitlePreviewChunkIndex + 1) % subtitlePreviewChunks.length;
+      renderPreviewChunk(text, phrase, karaoke, karaokeEffects, caseName);
+    }, lineMs);
+  }
 
   // Position: apply to preview overlay in real ASS coordinates.
   // Free positioning mode: the block center follows (subtitleX, subtitleY)
@@ -3736,18 +3831,14 @@ $('#btn-reset-stats').addEventListener('click', resetStats);
 
 // ===== INIT =====
 async function init() {
-  await loadSettings();
-  await loadStats();
-  const activePreset = normalizePresets(settings.presets).find((preset) => preset.id === settings.activePresetId);
-  if (activePreset?.paths) {
-    sourcePath = activePreset.paths.sourcePath || null;
-    bgFolderPath = activePreset.paths.bgFolderPath || null;
-    outputFolderPath = activePreset.paths.outputFolderPath || null;
+  await Promise.all([loadSettings(), loadStats()]);
+  const activePreset = activePresetForMode();
+  if (activePreset) {
+    if (activePreset.id !== settings.activePresetId) restorePresetSettings(activePreset);
+    restorePresetPaths(activePreset.paths);
   }
   syncSettingsToControls();
   applyTranslations();
-  window.SharpSelect?.mountAll();
-  window.SharpSelect?.refreshAll();
   refreshBannerProbe();
   // Recompute preview scale on window resize so the 1080x1920 frame keeps
   // fitting the available stage width.
@@ -3762,9 +3853,14 @@ async function init() {
 
 init();
 
-window.addEventListener('beforeunload', () => {
-  if (subtitlePreviewInterval) {
-    clearInterval(subtitlePreviewInterval);
-    subtitlePreviewInterval = null;
-  }
-});
+window.addEventListener('load', () => {
+  const stylesheet = document.createElement('link');
+  stylesheet.rel = 'stylesheet';
+  stylesheet.href = 'https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600'
+    + '&family=IBM+Plex+Sans:wght@400;500;600;700&family=Inter:wght@400;700'
+    + '&family=JetBrains+Mono:wght@400;700&family=Montserrat:wght@500;700&family=Oswald:wght@500;700&display=swap';
+  document.head.appendChild(stylesheet);
+}, { once: true });
+
+document.addEventListener('visibilitychange', syncSubtitlePreviewPlayback);
+window.addEventListener('beforeunload', stopSubtitlePreview);

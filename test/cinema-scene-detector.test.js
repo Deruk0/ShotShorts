@@ -48,18 +48,16 @@ test('parseEbur128 returns empty array for empty log', () => {
   assert.deepEqual(parseEbur128(null), []);
 });
 
-test('parseSceneCuts pairs frame times with scene scores', () => {
+test('parseSceneCuts keeps only timestamps emitted for detected cuts', () => {
   const log = [
-    'frame:120  pts:4800   pts_time:4.8',
-    'lavfi.scene_score=0.620000',
-    'frame:340  pts:13600  pts_time:13.6',
-    'lavfi.scene_score=0.510000'
+    '[Parsed_scdet_3 @ 0000] lavfi.scd.score: 42, lavfi.scd.time: 4.8',
+    'lavfi.scd.score=0.62',
+    '[Parsed_scdet_3 @ 0000] lavfi.scd.score: 50, lavfi.scd.time: 13.6'
   ].join('\n');
 
   const cuts = parseSceneCuts(log);
   assert.equal(cuts.length, 2);
-  assert.deepEqual(cuts[0], { time: 4.8, score: 0.62 });
-  assert.deepEqual(cuts[1], { time: 13.6, score: 0.51 });
+  assert.deepEqual(cuts, [{ time: 4.8 }, { time: 13.6 }]);
 });
 
 test('scoreActionWindows prefers loud, cut-heavy, speechless windows', () => {

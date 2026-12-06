@@ -4,9 +4,6 @@ const os = require('os');
 const path = require('path');
 const ffmpeg = require('fluent-ffmpeg');
 const { MediaProcessor } = require('./media-processor');
-const { WhisperService } = require('./whisper-service');
-const { GroqStoryAnalyzer } = require('./groq-story-analyzer');
-const { FontManager } = require('./font-manager');
 const { getProxy } = require('./store');
 const { isAbortError, runFfmpegCommand, throwIfAborted } = require('./cancellation');
 const { alignStoriesToTranscript } = require('./story-padding');
@@ -31,10 +28,9 @@ const {
   computeCinemaBgRectLayout
 } = require('./cinema-bg-utils');
 const { resolveModelChain } = require('./model-registry');
+const { normalizeSettings: normalizeSatisfyingSettings, activeChain } = require('../renderer/satisfying-engine');
+const { createSatisfyingRender } = require('./satisfying-render');
 
-let processor = null;
-let isRunning = false;
-let activeAbortController = null;
 let activeReview = null; // pending cinema review: { resolve } or null
 
 // Resolve the pending review (decision payload from the renderer or null
@@ -51,38 +47,31 @@ function resolveReview(payload) {
  * Input-side seek (-ss before -i) keeps it fast even deep into the movie.
  * Resolves null on any failure — a missing preview never blocks review.
  */
-function captureStillFrame(sourceVideoPath, seekTo, widthPx) {
-  const out = path.join(os.tmpdir(), `ss_cinema_review_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.png`);
-  return new Promise((resolve) => {
-    ffmpeg(sourceVideoPath)
+async function captureStillFrame(sourceVideoPath, seekTo, widthPx, signal, tempDir) {
+  const out = path.join(tempDir, `ss_cinema_review_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.png`);
+  try {
+    const cmd = ffmpeg(sourceVideoPath)
       .setStartTime(Math.max(0, seekTo))
       .outputOptions(['-frames:v', '1', '-vf', `scale=${widthPx}:-2`])
-      .output(out)
-      .on('end', () => {
-        try {
-          resolve(`data:image/png;base64,${fs.readFileSync(out).toString('base64')}`);
-        } catch {
-          resolve(null);
-        } finally {
-          try { fs.unlinkSync(out); } catch {}
-        }
-      })
-      .on('error', () => {
-        try { fs.unlinkSync(out); } catch {}
-        resolve(null);
-      })
-      .run();
-  });
+      .output(out);
+    await runFfmpegCommand(cmd, { signal });
+    return `data:image/png;base64,${(await fs.promises.readFile(out, { signal })).toString('base64')}`;
+  } catch (error) {
+    if (isAbortError(error)) throw error;
+    return null;
+  } finally {
+    await fs.promises.unlink(out).catch(() => {});
+  }
 }
 
-async function captureScenePreviews(scenes, sourceVideoPath, onProgress, signal) {
+async function captureScenePreviews(scenes, sourceVideoPath, onProgress, signal, tempDir) {
   const previews = [];
   for (let i = 0; i < scenes.length; i++) {
     throwIfAborted(signal);
     const scene = scenes[i];
     const duration = Math.max(0, (Number(scene.end) || 0) - (Number(scene.start) || 0));
     const seekTo = (Number(scene.start) || 0) + Math.min(0.5, duration / 4);
-    previews.push(await captureStillFrame(sourceVideoPath, seekTo, 180));
+    previews.push(await captureStillFrame(sourceVideoPath, seekTo, 180, signal, tempDir));
     onProgress?.(`Preparing scene previews: ${i + 1}/${scenes.length}`);
   }
   return previews;
@@ -94,13 +83,14 @@ async function captureScenePreviews(scenes, sourceVideoPath, onProgress, signal)
  * { scenes } (edits applied) or null when declined/aborted/cancelled.
  */
 async function requestSceneReview(scenes, config, ctx) {
-  const { send, signal, sourceAudioDuration } = ctx;
+  const { send, signal, sourceAudioDuration, tempDir } = ctx;
 
   const previews = await captureScenePreviews(
     scenes,
     config.sourceVideo,
     (msg) => send({ step: 'Review Scenes', percent: 47, stage: 'render', stagePercent: 0, message: msg }),
-    signal
+    signal,
+    tempDir
   );
   throwIfAborted(signal);
 
@@ -210,12 +200,13 @@ function buildSubtitleOptions(config) {
   };
 }
 
-function prepareAudioForWhisper(inputAudioPath, onProgress, signal) {
+function prepareAudioForWhisper(inputAudioPath, onProgress, signal, tempDir) {
   throwIfAborted(signal);
-  const outPath = path.join(os.tmpdir(), `ss_whisper_full_${Date.now()}.mp3`);
+  const outPath = path.join(tempDir, `ss_whisper_full_${Date.now()}.mp3`);
   onProgress?.({ step: 'Preparing Transcript Audio', percent: 0, message: 'Compressing audio for faster Whisper upload…' });
 
   const cmd = ffmpeg(inputAudioPath)
+      .noVideo()
       .audioCodec('libmp3lame')
       .audioChannels(1)
       .audioFrequency(16000)
@@ -237,6 +228,132 @@ function prepareAudioForWhisper(inputAudioPath, onProgress, signal) {
   });
 }
 
+function transcribeAudio(whisper, whisperAudioPath, { transcriptionModels, subtitleLanguage, sourceAudioDuration, proxy, signal, send }) {
+  let whisperAudioBytes = 0;
+  try { whisperAudioBytes = fs.statSync(whisperAudioPath).size; } catch {}
+
+  const transcriptionLabel = transcriptionModels.map((entry) => `${entry.name} (${entry.modelId})`).join(' → ');
+
+  // Structured transcription progress: message + optional info payload
+  // { chunkIndex, chunkCount } / { upload: { loaded, total, bps, ts } }.
+  const tx = { chunkIndex: 0, chunkCount: 0, upload: null, lastMsg: '' };
+  const transcriptionProgress = (msg, info) => {
+    if (msg) tx.lastMsg = msg;
+    if (info) {
+      if (Number(info.chunkIndex) > 0) {
+        tx.chunkIndex = Number(info.chunkIndex);
+        tx.chunkCount = Math.max(Number(info.chunkCount) || 0, tx.chunkIndex);
+        tx.upload = null;
+      }
+      if (info.upload && Number(info.upload.total) > 0) tx.upload = info.upload;
+    }
+    let stagePercent = null;
+    if (tx.chunkCount > 0) {
+      const base = Math.max(0, tx.chunkIndex - 1) / tx.chunkCount;
+      const within = (tx.upload && tx.upload.total > 0)
+        ? Math.min(1, tx.upload.loaded / tx.upload.total) / tx.chunkCount
+        : 0.5 / tx.chunkCount;
+      stagePercent = Math.min(99, (base + within) * 100);
+    } else if (tx.upload && tx.upload.total > 0) {
+      stagePercent = Math.min(85, (tx.upload.loaded / tx.upload.total) * 85);
+    }
+    const bps = Number(tx.upload?.bps) || 0;
+    const freshUpload = tx.upload && (Date.now() - Number(tx.upload.ts || 0)) < 5000;
+    const speedText = freshUpload && bps > 0 ? `${(bps / 1048576).toFixed(1)} MB/s` : null;
+    send({
+      step: 'Transcribing Audio',
+      percent: stagePercent == null ? 12 : 12 + Math.round((stagePercent / 100) * 18),
+      stage: 'transcribe',
+      stagePercent,
+      chunkIndex: tx.chunkCount > 0 ? tx.chunkIndex : undefined,
+      chunkCount: tx.chunkCount > 0 ? tx.chunkCount : undefined,
+      upload: freshUpload ? { loaded: tx.upload.loaded, total: tx.upload.total, bps, ts: tx.upload.ts } : undefined,
+      message: msg || (speedText ? `Uploading audio… ${speedText}` : (tx.lastMsg || 'Working…')),
+      meta: { sourceDurationSec: sourceAudioDuration, audioBytes: whisperAudioBytes }
+    });
+  };
+
+  send({
+    step: 'Transcribing Audio',
+    percent: 12,
+    stage: 'transcribe',
+    stagePercent: 0,
+    message: `Sending audio to ${transcriptionLabel}…`,
+    meta: { sourceDurationSec: sourceAudioDuration, audioBytes: whisperAudioBytes }
+  });
+  return whisper.transcribe(
+    whisperAudioPath,
+    { language: subtitleLanguage, proxy, signal, models: transcriptionModels,
+      onUpload: upload => transcriptionProgress(null, { upload }) },
+    transcriptionProgress
+  );
+}
+
+async function prepareBanner(config, mp, tempFiles, send, signal) {
+  if (!config.bannerEnabled || !config.bannerPath) return null;
+  const opacity = Math.max(0, Math.min(100, Number(config.bannerOpacity ?? 100))) / 100;
+  if (opacity === 0) return null;
+
+  const report = (step, message) => send({ step, percent: 50, stage: 'prepare', stagePercent: null, message });
+  try {
+    throwIfAborted(signal);
+    if (!fs.existsSync(config.bannerPath)) throw new Error('banner file not found');
+    const dims = await mp.getMediaDimensions(config.bannerPath);
+    const layout = computeBannerLayout(
+      { x: config.bannerX, y: config.bannerY, width: config.bannerWidth, height: config.bannerHeight },
+      dims.width,
+      dims.height
+    );
+    const isImage = isImageBanner(config.bannerPath);
+    const interstitialVideo = config.bannerMode === 'interstitial' && !isImage;
+    const interstitial = interstitialVideo && dims.durationSec > 0
+      ? { intervalSec: Math.max(1, Number(config.bannerIntervalSec) || 60), durationSec: dims.durationSec }
+      : null;
+    if (interstitialVideo && !interstitial) {
+      report('Banner', 'Banner video duration is unknown — using overlay mode.');
+    }
+    const banner = {
+      path: config.bannerPath,
+      isImage,
+      chromaKey: config.bannerChromaKey === true,
+      layout,
+      opacity,
+      bannerHasAudio: dims.hasAudio,
+      interstitial
+    };
+    // Interstitial banners use the original audio and full duration. Alpha
+    // sources and GIFs retain their original streams when used as overlays.
+    if (!isImage && !interstitial && dims.codecName !== 'gif' && !hasAlphaPixFmt(dims.pixFmt)) {
+      try {
+        banner.path = await mp.normalizeBannerVideo(banner.path, dims, message => report('Preparing Banner', message));
+        tempFiles.push(banner.path);
+      } catch (error) {
+        if (isAbortError(error) || signal.aborted) throw error;
+        report('Banner', `Banner normalization failed (${error.message}). Using original file.`);
+      }
+    }
+    return banner;
+  } catch (error) {
+    if (isAbortError(error) || signal.aborted) throw error;
+    report('Banner Skipped', `Banner disabled: ${error.message}.`);
+    return null;
+  }
+}
+
+async function prepareSubtitleFont(subtitleOptions, send, signal) {
+  try {
+    throwIfAborted(signal);
+    const { ensureSubtitleFont } = require('./font-manager');
+    send({ step: 'Preparing Fonts', percent: 48, stage: 'prepare', stagePercent: null, message: `Preparing ${subtitleOptions.fontFamily}…` });
+    subtitleOptions.fontsDir = await ensureSubtitleFont(subtitleOptions.fontFamily, signal);
+    throwIfAborted(signal);
+  } catch (error) {
+    if (isAbortError(error) || signal.aborted) throw error;
+    subtitleOptions.fontFamily = 'Arial';
+    send({ step: 'Preparing Fonts', percent: 48, stage: 'prepare', stagePercent: null, message: `Using Arial. ${error.message}` });
+  }
+}
+
 /**
  * Cinema mode pipeline: movie in → 5-20 viral scene clips out.
  * Reuses extractAudio/Whisper/subtitle/banner/render infrastructure, but
@@ -246,8 +363,8 @@ function prepareAudioForWhisper(inputAudioPath, onProgress, signal) {
  */
 async function runCinemaPipeline(ctx) {
   const {
-    config, send, signal, tempFiles, mp, whisper, whisperAudioPath,
-    transcriptSegments, sourceAudioDuration, proxy, analysisModels,
+    config, send, signal, tempFiles, tempDir, mp, whisper,
+    transcriptSegments, sourceAudioDuration, proxy, analysisModels, allBgs, cinemaSource,
     subtitlesEnabled, subtitleOffsetSec, subtitleOptions
   } = ctx;
 
@@ -265,6 +382,7 @@ async function runCinemaPipeline(ctx) {
   let llmScenes = [];
   if (transcriptSegments.length) {
     try {
+      const { GroqStoryAnalyzer } = require('./groq-story-analyzer');
       const analyzer = new GroqStoryAnalyzer([], proxy, null);
       analyzer.setModelChain(analysisModels);
       const analysis = await analyzer.analyzeScenes(
@@ -291,7 +409,8 @@ async function runCinemaPipeline(ctx) {
     energy = await analyzeMovieEnergy(
       config.sourceVideo,
       (msg) => send({ step: 'Detecting Action', percent: 40, stage: 'scenes', stagePercent: null, message: msg }),
-      signal
+      signal,
+      cinemaSource?.hasAudio !== false
     );
   } catch (err) {
     if (isAbortError(err) || signal.aborted) throw err;
@@ -302,7 +421,7 @@ async function runCinemaPipeline(ctx) {
   // user's target scene length.
   let actionScenes = [];
   const remaining = Math.max(0, sceneCount - llmScenes.length);
-  if (remaining > 0 && energy.loudnessIntervals.length) {
+  if (remaining > 0 && (energy.loudnessIntervals.length || energy.sceneCuts.length)) {
     actionScenes = buildActionScenes(energy, transcriptSegments, sourceAudioDuration, remaining, lengthConfig);
   }
 
@@ -335,6 +454,7 @@ async function runCinemaPipeline(ctx) {
   // window gives the model something to anchor on.
   if (scenes.some((scene) => scene.source === 'action') && transcriptSegments.length) {
     try {
+      const { GroqStoryAnalyzer } = require('./groq-story-analyzer');
       const titler = new GroqStoryAnalyzer([], proxy, null);
       titler.setModelChain(analysisModels);
       await titler.titleActionScenes(
@@ -377,69 +497,21 @@ async function runCinemaPipeline(ctx) {
     return { success: false, error: 'No valid scene chunks were produced.' };
   }
 
-  // Fonts for subtitle burn-in.
-  if (subtitlesEnabled) {
-    try {
-      throwIfAborted(signal);
-      const fm = new FontManager();
-      await fm.ensureTtfFonts((msg) => send({ step: 'Preparing Fonts', percent: 48, stage: 'prepare', stagePercent: null, message: msg }), signal);
-      throwIfAborted(signal);
-      if (fm.hasAnyTtf()) {
-        subtitleOptions.fontsDir = fm.getTtfDir();
-      } else {
-        subtitleOptions.fontFamily = 'Arial';
-      }
-    } catch (fontErr) {
-      if (isAbortError(fontErr) || signal.aborted) throw fontErr;
-      subtitleOptions.fontFamily = 'Arial';
-    }
-  }
+  if (subtitlesEnabled && transcriptSegments.length) await prepareSubtitleFont(subtitleOptions, send, signal);
 
-  // Banner (same overlay logic as story mode).
-  let bannerOptions = null;
-  if (config.bannerEnabled && config.bannerPath) {
-    try {
-      throwIfAborted(signal);
-      if (!fs.existsSync(config.bannerPath)) throw new Error('banner file not found');
-      const dims = await mp.getMediaDimensions(config.bannerPath);
-      const layout = computeBannerLayout(
-        { x: config.bannerX, y: config.bannerY, width: config.bannerWidth, height: config.bannerHeight },
-        dims.width,
-        dims.height
-      );
-      // Interstitial pauses are not supported in cinema mode yet: render
-      // the banner as a plain overlay instead.
-      bannerOptions = {
-        path: config.bannerPath,
-        isImage: isImageBanner(config.bannerPath),
-        chromaKey: config.bannerChromaKey === true,
-        layout,
-        opacity: Math.max(0, Math.min(100, Number(config.bannerOpacity === undefined ? 100 : config.bannerOpacity))) / 100,
-        bannerHasAudio: !!dims.hasAudio,
-        interstitial: null
-      };
-    } catch (bannerErr) {
-      if (isAbortError(bannerErr) || signal.aborted) throw bannerErr;
-      send({ step: 'Banner Skipped', percent: 50, stage: 'prepare', stagePercent: null, message: `Banner disabled: ${bannerErr.message}.` });
-      bannerOptions = null;
-    }
-  }
+  const bannerOptions = await prepareBanner(config, mp, tempFiles, send, signal);
 
   // Parallel ADHD layer (cinema+bg): folder clips play muted and chained in
   // their own rectangle while the movie excerpt plays in the other one. The
   // selection context is shared across chunks so consecutive clips never
   // reuse the same background video (stories-mode semantics).
   let cinemaBgLayer = null;
-  if (config.cinemaBgEnabled) {
+  if (config.cinemaBgEnabled && !ctx.satisfyingRender) {
     throwIfAborted(signal);
-    const allBgs = mp.getBackgroundVideos(config.backgroundFolder);
-    if (!allBgs.length) {
-      return { success: false, error: 'No video files in background folder' };
-    }
     cinemaBgLayer = {
       all: allBgs,
-      unused: [...allBgs].sort(() => Math.random() - 0.5),
-      durations: {},
+      unused: [],
+      durations: Object.create(null),
       canvasFill: normalizeCinemaBgCanvasFill(config.cinemaBgCanvasFill),
       layerOrder: normalizeCinemaBgLayerOrder(config.cinemaBgLayerOrder),
       clipLayout: computeCinemaClipLayout(config),
@@ -469,7 +541,7 @@ async function runCinemaPipeline(ctx) {
     });
 
     let subtitlePath = null;
-    if (subtitlesEnabled) {
+    if (subtitlesEnabled && transcriptSegments.length) {
       try {
         const localSegments = whisper.sliceSegments(transcriptSegments, chunk.start, chunk.end);
         if (localSegments.length > 0) {
@@ -478,10 +550,10 @@ async function runCinemaPipeline(ctx) {
             localSegments,
             subtitleOptions.stylePreset,
             subtitleOffsetSec,
-            subtitleOptions,
+            { ...subtitleOptions, interstitial: bannerOptions?.interstitial, clipDuration: chunk.end - chunk.start },
             subtitleOptions.caseName
           );
-          const assFile = path.join(os.tmpdir(), `ss_cinema_sub_${i}_${Date.now()}.ass`);
+          const assFile = path.join(tempDir, `ss_cinema_sub_${i}_${Date.now()}.ass`);
           fs.writeFileSync(assFile, assContent, 'utf8');
           tempFiles.push(assFile);
           subtitlePath = assFile;
@@ -509,16 +581,18 @@ async function runCinemaPipeline(ctx) {
       };
     }
 
+    const satisfying = await ctx.satisfyingRender?.prepare(chunk.end - chunk.start, sp);
     const out = await mp.assembleCinemaClip(
       chunk,
       config.sourceVideo,
       config.outputFolder,
-      { fillMode, cinemaBg },
+      { fillMode, cinemaBg, satisfying, hasAudio: cinemaSource?.hasAudio, audioEndSec: cinemaSource?.audioEndSec },
       sp,
       subtitlePath,
       subtitleOptions,
       bannerOptions
     );
+    if (satisfying) ctx.satisfyingRender.commit(satisfying);
     outputFiles.push(out);
     await ctx.onGenerated?.(out);
     throwIfAborted(signal);
@@ -536,29 +610,34 @@ async function runCinemaPipeline(ctx) {
   };
 }
 
-function register({ onGenerated = async () => {} } = {}) {
+function register({ onGenerated = async () => {}, startupCleanup, workspaceDirectory, isMainFrame = () => true } = {}) {
   const mp = new MediaProcessor();
-  ipcMain.handle('process:start', async (event, config) => {
-    if (isRunning) return { success: false, error: 'Process already running' };
+  let running = null;
+  let activeAbortController = null;
+  let stopping = false;
 
+  async function runProcess(event, config) {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) return { success: false, error: 'No window' };
 
     const isCinemaMode = !!config && config.mode === 'cinema';
     // The background folder is required for stories mode AND for cinema mode
     // with the parallel ADHD layer enabled.
-    const cinemaBgActive = !!(config && isCinemaMode && config.cinemaBgEnabled);
+    const satisfyingSettings = normalizeSatisfyingSettings(config?.satisfying);
+    const satisfyingCinema = satisfyingSettings.cinema.enabled && activeChain(satisfyingSettings).order.length;
+    const cinemaBgActive = !!(config && isCinemaMode && config.cinemaBgEnabled && !satisfyingCinema);
     const needsBgFolder = !isCinemaMode || cinemaBgActive;
     if (!config || !config.sourceVideo || !config.outputFolder || (needsBgFolder && !config.backgroundFolder)) {
       return { success: false, error: 'Missing required configuration' };
     }
 
-    isRunning = true;
-    processor = mp;
     mp.reset();
     const abortController = new AbortController();
     activeAbortController = abortController;
     const { signal } = abortController;
+    let satisfyingRender;
+    let tempDir = os.tmpdir();
+    let jobDirectory;
 
     const send = (data) => {
       const payload = { ...data };
@@ -585,115 +664,80 @@ function register({ onGenerated = async () => {} } = {}) {
     };
 
     try {
+      await startupCleanup;
       throwIfAborted(signal);
       if (!fs.existsSync(config.sourceVideo)) return { success: false, error: 'Source media not found' };
       if (needsBgFolder && !fs.existsSync(config.backgroundFolder)) return { success: false, error: 'Background folder not found' };
       if (!fs.existsSync(config.outputFolder)) fs.mkdirSync(config.outputFolder, { recursive: true });
+      const allBgs = needsBgFolder ? await mp.getBackgroundVideos(config.backgroundFolder) : [];
+      throwIfAborted(signal);
+      if (needsBgFolder && !allBgs.length) return { success: false, error: 'No video files in background folder' };
 
-      const proxy = await getProxy();
+      const cinemaSource = isCinemaMode ? await mp.getMediaDimensions(config.sourceVideo) : null;
+      throwIfAborted(signal);
+      const sourceHasAudio = cinemaSource?.hasAudio !== false;
+      const proxy = sourceHasAudio ? await getProxy() : null;
       const customModelList = Array.isArray(config.customModels) ? config.customModels : [];
       const customProviderList = Array.isArray(config.customProviders) ? config.customProviders : [];
       // Fallback chains: ordered model lists; when one model hits limits the
       // pipeline switches to the next entry automatically.
       const transcriptionModels = resolveModelChain(customModelList, customProviderList, config.transcriptionChain || []);
       const analysisModels = resolveModelChain(customModelList, customProviderList, config.analysisChain || []);
-      if (!transcriptionModels.length || !analysisModels.length) {
+      if (sourceHasAudio && (!transcriptionModels.length || !analysisModels.length)) {
         return { success: false, error: 'No AI model selected. Build the transcription and analysis chains in Settings → Custom AI Models.' };
       }
 
-      send({ step: 'Extracting Audio', percent: 2, stage: 'extract', stagePercent: 0, message: 'Preparing source media…' });
-      const audioPath = await mp.extractAudio(config.sourceVideo, (d) => send({
-        step: d.step,
-        percent: d.percent,
-        stage: 'extract',
-        stagePercent: d.stagePercent,
-        message: d.message
-      }));
+      if (workspaceDirectory) {
+        await fs.promises.mkdir(workspaceDirectory, { recursive: true });
+        jobDirectory = await fs.promises.mkdtemp(path.join(workspaceDirectory, 'job-'));
+        tempDir = jobDirectory;
+      }
+      mp.tempDir = tempDir;
+      satisfyingRender = createSatisfyingRender(satisfyingSettings, isCinemaMode ? 'cinema' : 'stories', cmd => mp._runCommand(cmd), signal, tempDir);
       throwIfAborted(signal);
-      if (audioPath) tempFiles.push(audioPath);
-      const sourceAudioDuration = await mp.getVideoDuration(audioPath);
-      throwIfAborted(signal);
-      const whisperAudioPath = await prepareAudioForWhisper(audioPath, (data) => send({
-        step: data.step,
-        percent: 5 + Math.round((data.percent || 0) * 0.08),
-        stage: 'compress',
-        stagePercent: data.percent,
-        message: data.message
-      }), signal);
-      throwIfAborted(signal);
-      if (whisperAudioPath) tempFiles.push(whisperAudioPath);
-      let whisperAudioBytes = 0;
-      try { whisperAudioBytes = fs.statSync(whisperAudioPath).size; } catch {}
 
-      const subtitlesEnabled = !!config.subtitlesEnabled;
+      send({ step: 'Extracting Audio', percent: 2, stage: 'extract', stagePercent: 0, message: 'Preparing source media…' });
+      let audioPath = config.sourceVideo;
+      if (!isCinemaMode) {
+        audioPath = await mp.extractAudio(config.sourceVideo, (data) => send({ ...data, stage: 'extract' }));
+        tempFiles.push(audioPath);
+      }
+      throwIfAborted(signal);
+      const sourceAudioDuration = cinemaSource?.durationSec ?? await mp.getVideoDuration(audioPath);
+      throwIfAborted(signal);
+      if (!sourceHasAudio) {
+        send({ step: 'Cinema Mode', percent: 24, stage: 'scenes', stagePercent: null, message: 'No audio track. Selecting scenes from visual cuts…' });
+      }
       const subtitleLanguage = config.subtitleLanguage || 'ru';
+      const subtitlesEnabled = !!config.subtitlesEnabled;
       const subtitleOffsetSec = Number(config.subtitleOffsetMs || 0) / 1000;
       const subtitleOptions = buildSubtitleOptions(config);
-
-      const whisper = new WhisperService();
-      whisper.setProxy(proxy);
-
-      const transcriptionLabel = transcriptionModels.map((entry) => `${entry.name} (${entry.modelId})`).join(' → ');
-
-      // Structured transcription progress: message + optional info payload
-      // { chunkIndex, chunkCount } / { upload: { loaded, total, bps, ts } }.
-      const tx = { chunkIndex: 0, chunkCount: 0, upload: null, lastMsg: '' };
-      const transcriptionProgress = (msg, info) => {
-        if (msg) tx.lastMsg = msg;
-        if (info) {
-          if (Number(info.chunkIndex) > 0) {
-            tx.chunkIndex = Number(info.chunkIndex);
-            tx.chunkCount = Math.max(Number(info.chunkCount) || 0, tx.chunkIndex);
-            tx.upload = null;
-          }
-          if (info.upload && Number(info.upload.total) > 0) tx.upload = info.upload;
-        }
-        let stagePercent = null;
-        if (tx.chunkCount > 0) {
-          const base = Math.max(0, tx.chunkIndex - 1) / tx.chunkCount;
-          const within = (tx.upload && tx.upload.total > 0)
-            ? Math.min(1, tx.upload.loaded / tx.upload.total) / tx.chunkCount
-            : 0.5 / tx.chunkCount;
-          stagePercent = Math.min(99, (base + within) * 100);
-        } else if (tx.upload && tx.upload.total > 0) {
-          stagePercent = Math.min(85, (tx.upload.loaded / tx.upload.total) * 85);
-        }
-        const bps = Number(tx.upload?.bps) || 0;
-        const freshUpload = tx.upload && (Date.now() - Number(tx.upload.ts || 0)) < 5000;
-        const speedText = freshUpload && bps > 0 ? `${(bps / 1048576).toFixed(1)} MB/s` : null;
-        send({
-          step: 'Transcribing Audio',
-          percent: stagePercent == null ? 12 : 12 + Math.round((stagePercent / 100) * 18),
-          stage: 'transcribe',
-          stagePercent,
-          chunkIndex: tx.chunkCount > 0 ? tx.chunkIndex : undefined,
-          chunkCount: tx.chunkCount > 0 ? tx.chunkCount : undefined,
-          upload: freshUpload ? { loaded: tx.upload.loaded, total: tx.upload.total, bps, ts: tx.upload.ts } : undefined,
-          message: msg || (speedText ? `Uploading audio… ${speedText}` : (tx.lastMsg || 'Working…')),
-          meta: { sourceDurationSec: sourceAudioDuration, audioBytes: whisperAudioBytes }
+      let transcriptSegments = [];
+      let whisper;
+      if (sourceHasAudio) {
+        const whisperAudioPath = await prepareAudioForWhisper(audioPath, (data) => send({
+          step: data.step,
+          percent: 5 + Math.round((data.percent || 0) * 0.07),
+          stage: 'compress',
+          stagePercent: data.percent,
+          message: data.message
+        }), signal, tempDir);
+        tempFiles.push(whisperAudioPath);
+        throwIfAborted(signal);
+        const { WhisperService } = require('./whisper-service');
+        whisper = new WhisperService(tempDir);
+        transcriptSegments = await transcribeAudio(whisper, whisperAudioPath, {
+          transcriptionModels, subtitleLanguage, sourceAudioDuration, proxy, signal, send
         });
-      };
-
-      send({
-        step: 'Transcribing Audio',
-        percent: 12,
-        stage: 'transcribe',
-        stagePercent: 0,
-        message: `Sending audio to ${transcriptionLabel}…`,
-        meta: { sourceDurationSec: sourceAudioDuration, audioBytes: whisperAudioBytes }
-      });
-      const transcriptSegments = await whisper.transcribe(
-        whisperAudioPath,
-        { language: subtitleLanguage, proxy, signal, models: transcriptionModels },
-        transcriptionProgress
-      );
-      throwIfAborted(signal);
+        throwIfAborted(signal);
+      }
 
       if (isCinemaMode) {
         return await saveGenerated(await runCinemaPipeline({
-          config, win, send, signal, tempFiles, mp, whisper, whisperAudioPath,
-          transcriptSegments, sourceAudioDuration, proxy, analysisModels,
-          subtitlesEnabled, subtitleLanguage, subtitleOffsetSec, subtitleOptions, onGenerated: reportGenerated
+          config, send, signal, tempFiles, tempDir, mp, whisper,
+          transcriptSegments, sourceAudioDuration, proxy, analysisModels, allBgs, cinemaSource,
+          subtitlesEnabled, subtitleLanguage, subtitleOffsetSec, subtitleOptions, onGenerated: reportGenerated,
+          satisfyingRender
         }));
       }
 
@@ -702,6 +746,7 @@ function register({ onGenerated = async () => {} } = {}) {
       }
 
       send({ step: 'Analyzing Stories', percent: 30, stage: 'analyze', stagePercent: null, message: 'Compressing transcript for analysis…' });
+      const { GroqStoryAnalyzer } = require('./groq-story-analyzer');
       const analyzer = new GroqStoryAnalyzer([], proxy, null);
       analyzer.setModelChain(analysisModels);
       const analysis = await analyzer.analyzeTranscript(
@@ -729,12 +774,10 @@ function register({ onGenerated = async () => {} } = {}) {
         message: `Found ${normalizedStories.length} stories from ${analysis.blocks.length} transcript blocks`
       });
 
-      const allBgs = mp.getBackgroundVideos(config.backgroundFolder);
-      if (!allBgs.length) return { success: false, error: 'No video files in background folder' };
       const bgContext = {
         all: allBgs,
-        unused: [...allBgs].sort(() => Math.random() - 0.5),
-        durations: {}
+        unused: [],
+        durations: Object.create(null)
       };
 
       // Clip-length profile from user settings: soft target range drives
@@ -769,101 +812,11 @@ function register({ onGenerated = async () => {} } = {}) {
         return { success: false, error: 'No valid story chunks were produced from Qwen output.' };
       }
 
-      if (subtitlesEnabled) {
-        try {
-          throwIfAborted(signal);
-          const fm = new FontManager();
-          await fm.ensureTtfFonts((msg) => send({ step: 'Preparing Fonts', percent: 48, stage: 'prepare', stagePercent: null, message: msg }), signal);
-          throwIfAborted(signal);
-          if (fm.hasAnyTtf()) {
-            subtitleOptions.fontsDir = fm.getTtfDir();
-          } else {
-            subtitleOptions.fontFamily = 'Arial';
-          }
-        } catch (fontErr) {
-          console.log('[ShotShorts] FontManager.ensureTtfFonts failed:', fontErr.message);
-          subtitleOptions.fontFamily = 'Arial';
-        }
-      }
+      if (subtitlesEnabled) await prepareSubtitleFont(subtitleOptions, send, signal);
 
       const outputFiles = [];
       const subtitleFailures = [];
-      let bannerOptions = null;
-      if (config.bannerEnabled && config.bannerPath) {
-        const bannerOpacityPct = Math.max(0, Math.min(100, Number(config.bannerOpacity === undefined ? 100 : config.bannerOpacity)));
-        if (bannerOpacityPct <= 0) {
-          send({ step: 'Banner Hidden', percent: 50, stage: 'prepare', stagePercent: null, message: 'Banner visibility is 0% — rendering without banner.' });
-        } else {
-          try {
-            throwIfAborted(signal);
-            if (!fs.existsSync(config.bannerPath)) throw new Error('banner file not found');
-            const dims = await mp.getMediaDimensions(config.bannerPath);
-            const layout = computeBannerLayout(
-              { x: config.bannerX, y: config.bannerY, width: config.bannerWidth, height: config.bannerHeight },
-              dims.width,
-              dims.height
-            );
-            // Interstitial pauses only work with video banners: an image has
-            // neither motion nor sound to fill the pause. The pause lasts
-            // exactly as long as the banner video itself.
-            const interstitialDuration = Number(dims.durationSec);
-            const interstitialVideo = config.bannerMode === 'interstitial' && !isImageBanner(config.bannerPath);
-            if (interstitialVideo && !(interstitialDuration > 0)) {
-              send({ step: 'Banner', percent: 50, stage: 'prepare', stagePercent: null, message: 'Banner video duration is unknown — falling back to overlay mode.' });
-            }
-            const interstitial = interstitialVideo && interstitialDuration > 0
-              ? {
-                intervalSec: Math.max(1, Number(config.bannerIntervalSec) || 60),
-                durationSec: interstitialDuration
-              }
-              : null;
-            bannerOptions = {
-              path: config.bannerPath,
-              isImage: isImageBanner(config.bannerPath),
-              chromaKey: config.bannerChromaKey === true,
-              layout,
-              opacity: bannerOpacityPct / 100,
-              bannerHasAudio: !!dims.hasAudio,
-              interstitial
-            };
-            if (interstitial && !dims.hasAudio) {
-              send({ step: 'Banner', percent: 50, stage: 'prepare', stagePercent: null, message: 'Banner video has no audio track — the pause will be silent.' });
-            }
-            // Real-world video banners (edit lists, VFR, rotation, odd sizes,
-            // exotic codecs) get normalized once so looping always works.
-            // Alpha sources (ProRes 4444, VP9 alpha) are passed through as-is:
-            // the webm alpha round-trip loses transparency, while direct
-            // overlay keeps it. Normalization also strips audio and caps the
-            // length, so it must not run for interstitial banners.
-            if (!bannerOptions.isImage && !interstitial && dims.codecName !== 'gif' && !hasAlphaPixFmt(dims.pixFmt)) {
-              try {
-                throwIfAborted(signal);
-                const normalized = await mp.normalizeBannerVideo(bannerOptions.path, dims, (msg) => send({ step: 'Preparing Banner', percent: 50, stage: 'prepare', stagePercent: null, message: msg }));
-                if (normalized && fs.existsSync(normalized)) {
-                  tempFiles.push(normalized);
-                  bannerOptions.path = normalized;
-                }
-              } catch (normErr) {
-                if (isAbortError(normErr) || signal.aborted) throw normErr;
-                send({ step: 'Banner', percent: 50, stage: 'prepare', stagePercent: null, message: `Banner normalization failed (${normErr.message}). Using original file.` });
-              }
-            }
-            send({ step: 'Banner Ready', percent: 50, stage: 'prepare', stagePercent: 100, message: `Banner ${layout.width}x${layout.height} at ${layout.x},${layout.y} · ${bannerOpacityPct}%` });
-          } catch (bannerErr) {
-            if (isAbortError(bannerErr) || signal.aborted) throw bannerErr;
-            send({ step: 'Banner Skipped', percent: 50, stage: 'prepare', stagePercent: null, message: `Banner disabled: ${bannerErr.message}. Rendering without banner.` });
-            bannerOptions = null;
-          }
-        }
-      }
-
-      // Interstitial windows extend the output timeline: subtitles must skip
-      // over the pause windows so they never render on top of the banner.
-      // The pause configuration lives on bannerOptions (probed banner
-      // duration) — this block must stay after the banner preparation above.
-      if (bannerOptions?.interstitial) {
-        subtitleOptions.interstitial = bannerOptions.interstitial;
-      }
+      const bannerOptions = await prepareBanner(config, mp, tempFiles, send, signal);
 
       const basePercent = 50;
       const perChunkPercent = 45 / Math.max(chunks.length, 1);
@@ -888,19 +841,15 @@ function register({ onGenerated = async () => {} } = {}) {
             sp({ step: `Preparing Story ${chunk.index}`, percent: 0, message: 'Slicing subtitles from full transcript…' });
             const localSegments = whisper.sliceSegments(transcriptSegments, chunk.start, chunk.end);
             if (localSegments.length > 0) {
-              // A VP9/WebM subtitle track can lose its alpha channel on some
-              // Windows FFmpeg builds, turning the transparent layer black and
-              // hiding the selected background footage. ASS is burned directly
-              // into the already composed background and has no alpha layer.
               sp({ step: `Preparing Story ${chunk.index}`, percent: 15, message: 'Preparing subtitles…' });
               const assContent = whisper.toASS(
                 localSegments,
                 subtitleOptions.stylePreset,
                 subtitleOffsetSec,
-                subtitleOptions,
+                { ...subtitleOptions, interstitial: bannerOptions?.interstitial, clipDuration: chunk.end - chunk.start },
                 subtitleOptions.caseName
               );
-              const assFile = path.join(os.tmpdir(), `ss_sub_${i}_${Date.now()}.ass`);
+              const assFile = path.join(tempDir, `ss_sub_${i}_${Date.now()}.ass`);
               fs.writeFileSync(assFile, assContent, 'utf8');
               tempFiles.push(assFile);
               subtitlePath = assFile;
@@ -924,6 +873,7 @@ function register({ onGenerated = async () => {} } = {}) {
           }
         }
 
+        const satisfying = await satisfyingRender?.prepare(chunk.end - chunk.start, sp);
         const out = await mp.assembleVideo(
           chunk,
           audioPath,
@@ -932,8 +882,10 @@ function register({ onGenerated = async () => {} } = {}) {
           sp,
           subtitlePath,
           subtitleOptions,
-          bannerOptions
+          bannerOptions,
+          satisfying
         );
+        if (satisfying) satisfyingRender.commit(satisfying);
         outputFiles.push(out);
         await reportGenerated(out);
         throwIfAborted(signal);
@@ -955,37 +907,59 @@ function register({ onGenerated = async () => {} } = {}) {
     } catch (err) {
       if (isAbortError(err) || signal.aborted) {
         send({ step: 'Cancelled', percent: 0, stage: null, message: 'Generation cancelled.' });
-        return await saveGenerated({ success: false, cancelled: true, error: 'Cancelled' });
+        return await saveGenerated({ success: false, cancelled: true, error: 'Cancelled', outputFiles: generatedFiles });
       }
       const msg = err.message || 'Unknown error';
       send({ step: 'Error', percent: 0, stage: null, message: msg });
-      return await saveGenerated({ success: false, error: msg });
+      return await saveGenerated({ success: false, error: msg, outputFiles: generatedFiles });
     } finally {
-      processor = null;
+      try { await satisfyingRender?.close(); } catch (error) {
+        console.warn('[ShotShorts] Animation cleanup failed:', error.message);
+      }
       activeAbortController = null;
       activeReview = null;
-      isRunning = false;
-      for (const file of tempFiles) {
-        try { if (file) fs.unlinkSync(file); } catch {}
+      if (jobDirectory) {
+        try { await fs.promises.rm(jobDirectory, { recursive: true, force: true, maxRetries: 2 }); } catch (error) {
+          console.warn('[ShotShorts] Job cleanup failed:', error.message);
+        }
+      } else {
+        for (const file of tempFiles) {
+          try { if (file) fs.unlinkSync(file); } catch {}
+        }
       }
     }
+  }
+
+  ipcMain.handle('process:start', (event, config) => {
+    if (!isMainFrame(event) || stopping) return { success: false, error: 'Generation unavailable' };
+    if (running) return { success: false, error: 'Process already running' };
+    running = runProcess(event, config).finally(() => { running = null; });
+    return running;
   });
 
-  ipcMain.on('process:cancel', () => {
-    if (activeAbortController && !activeAbortController.signal.aborted) {
-      activeAbortController.abort();
-    }
-    // A pending cinema review resolves as a cancellation so the waiting
-    // pipeline unblocks immediately.
-    resolveReview(null);
-    if (processor) processor.cancel();
+  function cancel() {
+    if (!activeAbortController || activeAbortController.signal.aborted) return;
+    activeAbortController.abort();
+    mp.cancel();
+  }
+
+  ipcMain.on('process:cancel', (event) => {
+    if (isMainFrame(event)) cancel();
   });
 
   // Renderer's decision on the cinema review screen. Sent via ipcMain.on —
   // the pipeline result still travels through the process:start response.
-  ipcMain.on('cinema:reviewDecision', (_event, payload) => {
-    resolveReview(payload);
+  ipcMain.on('cinema:reviewDecision', (event, payload) => {
+    if (isMainFrame(event)) resolveReview(payload);
   });
+
+  return {
+    async stop() {
+      stopping = true;
+      cancel();
+      await running;
+    }
+  };
 }
 
 module.exports = { register };

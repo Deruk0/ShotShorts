@@ -1,12 +1,16 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { chromium } = require('playwright');
 const { abortableSleep } = require('./cancellation');
 const { readStudioStatistics, writeStatisticsDiagnostic } = require('./tiktok-statistics');
 const { launchStudioLogin, isBrowserProfileOpen } = require('./tiktok-login-browser');
 
-const UPLOAD = 'https://www.tiktok.com/tiktokstudio/upload';
+const STUDIO_ORIGIN = 'https://www.tiktok.com';
+const UPLOAD_PATH = '/tiktokstudio/upload';
+const CONTENT_PATH = '/tiktokstudio/content';
+const UPLOAD = STUDIO_ORIGIN + UPLOAD_PATH;
+const isStudioRoute = (url, route) => url.origin === STUDIO_ORIGIN && (url.pathname === route || url.pathname.startsWith(`${route}/`));
+const sameAccount = (actual, expected) => !!actual && !!expected && actual.toLowerCase() === expected.toLowerCase();
 const privacyNames = {
   PUBLIC_TO_EVERYONE: /^(Все|Everyone)$/,
   MUTUAL_FOLLOW_FRIENDS: /^(Друзья|Friends)$/,
@@ -27,7 +31,7 @@ async function one(locator) {
   return locator;
 }
 async function confirmScheduled(page, item, prepared, { signal, timeoutMs = 30000 } = {}) {
-  await page.waitForURL((url) => url.pathname.startsWith('/tiktokstudio/content'), { timeout: 45000 });
+  await page.waitForURL((url) => isStudioRoute(url, CONTENT_PATH), { timeout: 45000 });
   const caption = page.getByText(item.settings.title, { exact: true }).filter({ visible: true });
   const date = new Date(item.scheduledAt);
   const dates = [prepared.date, date.toLocaleDateString('ru-RU'), date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }),
@@ -95,8 +99,8 @@ async function waitForInputValue(input, value, signal, prefix = false) {
 
 async function studioUploadBusy(page) {
   const progress = page.getByRole('progressbar').filter({ visible: true });
-  const processing = page.locator('[role="status"], [aria-live="polite"], [aria-live="assertive"]')
-    .filter({ hasText: /^(Загрузка|Загрузка видео|Обработка|Обработка видео|Uploading|Uploading video|Processing|Processing video)(?:[.\s…]*\d*\s*%?)?[.\s…]*$/i }).filter({ visible: true });
+  // Studio also renders upload status as plain text without ARIA roles.
+  const processing = page.getByText(/^(Загрузка|Загрузка видео|Обработка|Обработка видео|Uploading|Uploading video|Processing|Processing video)(?:[:.\s…]*\d+(?:[.,]\d+)?\s*%)?[.\s…]*$/i).filter({ visible: true });
   const uploading = await progress.evaluateAll(elements => elements.some(element =>
     Number(element.getAttribute('aria-valuenow') ?? element.value ?? 0) < Number(element.getAttribute('aria-valuemax') ?? element.max ?? 100)));
   return uploading || await processing.count() > 0;
@@ -106,14 +110,23 @@ async function waitForStudioReady(page, signal, { timeoutMs = 30 * 60000, stable
   const deadline = Date.now() + timeoutMs;
   let readySince = null;
   const caption = page.locator('[contenteditable="true"][role="combobox"]');
+  const schedule = page.locator('input[name="postSchedule"][value="schedule"]');
   const submit = page.getByRole('button', { name: /^(Опубликовать|Publish|Post|Запланировать|Schedule)$/ }).filter({ visible: true });
   while (Date.now() < deadline) {
     signal?.throwIfAborted();
     const uploading = await studioUploadBusy(page);
     // Submit may stay disabled until the description and required settings
     // are filled. Its enabled state is checked only after configuration.
+    // Caption and footer can appear during upload; the schedule radio must
+    // also exist and be enabled before attempting to configure publication.
     const ready = !uploading && await caption.count() === 1 &&
-      await caption.isEditable() && await submit.count() === 1;
+      await caption.isEditable() && await submit.count() === 1 &&
+      await schedule.count() === 1 && await schedule.isEnabled() && await schedule.evaluate(input => {
+        // Hidden native radios are valid when their clickable label is visible.
+        const target = input.closest('label') || input.labels?.[0] ||
+          (!input.getClientRects().length || getComputedStyle(input).pointerEvents === 'none' ? input.parentElement : input);
+        return !!target?.getClientRects().length && getComputedStyle(target).visibility !== 'hidden';
+      });
     if (ready) {
       readySince ??= Date.now();
       if (Date.now() - readySince >= stableMs) return;
@@ -123,8 +136,9 @@ async function waitForStudioReady(page, signal, { timeoutMs = 30 * 60000, stable
   throw new Error('studio_upload_not_ready');
 }
 
+const scheduleButton = page => page.getByRole('button', { name: /^(Запланировать|Schedule)$/ }).filter({ visible: true });
 async function waitForScheduleButton(page, signal, { timeoutMs = 30 * 60000, stableMs = 1000 } = {}) {
-  const button = page.getByRole('button', { name: /^(Запланировать|Schedule)$/ }).filter({ visible: true });
+  const button = scheduleButton(page);
   const deadline = Date.now() + timeoutMs;
   let readySince = null;
   while (Date.now() < deadline) {
@@ -148,7 +162,9 @@ async function waitForSubmission(page, signal, { timeoutMs = 45000 } = {}) {
   let confirmed = false;
   while (Date.now() < deadline) {
     signal?.throwIfAborted();
-    if (new URL(page.url()).pathname.startsWith('/tiktokstudio/content')) return;
+    const url = new URL(page.url());
+    if (isStudioRoute(url, CONTENT_PATH)) return;
+    if (!isStudioRoute(url, UPLOAD_PATH)) throw new Error('studio_submission_needs_review');
     const dialogs = page.locator('dialog, [role="dialog"], [role="alertdialog"]').filter({ visible: true });
     if (!confirmed && await dialogs.count() > 0) {
       await one(dialogs);
@@ -258,7 +274,7 @@ async function fillStudioPage(page, item, signal, progress) {
   await fs.access(item.filePath);
   progress.stage = 'upload_navigation';
   const current = new URL(page.url());
-  if (current.origin === 'https://www.tiktok.com' && current.pathname.startsWith('/tiktokstudio/content')) {
+  if (isStudioRoute(current, CONTENT_PATH)) {
     // Start the next upload through Studio's own navigation, so the composer
     // is reset in the same way as when the user presses the red Upload button.
     const name = /^(Загрузить|Загрузить видео|Upload|Upload video)$/i;
@@ -272,7 +288,7 @@ async function fillStudioPage(page, item, signal, progress) {
       try {
         signal?.throwIfAborted();
         await upload.click({ timeout: 3000 });
-        await page.waitForURL(url => url.origin === 'https://www.tiktok.com' && url.pathname.startsWith('/tiktokstudio/upload'), { timeout: 3000 });
+        await page.waitForURL(url => isStudioRoute(url, UPLOAD_PATH), { timeout: 3000 });
         navigated = true;
       } catch (error) {
         signal?.throwIfAborted();
@@ -288,12 +304,14 @@ async function fillStudioPage(page, item, signal, progress) {
   }
   progress.stage = 'file_input';
   await page.locator('input[type="file"]').waitFor({ state: 'attached', timeout: 30000 });
-  if (!new URL(page.url()).hostname.endsWith('.tiktok.com')) throw new Error('studio_login_required');
+  if (!isStudioRoute(new URL(page.url()), UPLOAD_PATH)) throw new Error('studio_login_required');
   const initialAccount = await readStudioAccount(page).catch(() => { throw new Error('studio_account_unavailable'); });
-  if (initialAccount !== item.account) throw Object.assign(new Error('studio_account_mismatch'), {
+  if (!sameAccount(initialAccount, item.account)) throw Object.assign(new Error('studio_account_mismatch'), {
     accountCheck: { expected: item.account, actual: initialAccount, phase: 'before_upload' }
   });
   await one(page.locator('input[type="file"]'));
+  signal?.throwIfAborted();
+  if (!isStudioRoute(new URL(page.url()), UPLOAD_PATH)) throw new Error('studio_login_required');
   await page.locator('input[type="file"]').setInputFiles(item.filePath);
   progress.stage = 'caption';
   const caption = page.locator('[contenteditable="true"][role="combobox"]');
@@ -379,7 +397,7 @@ async function fillStudioPage(page, item, signal, progress) {
   progress.stage = 'submit';
   await waitForScheduleButton(page, signal);
   const account = await readStudioAccount(page);
-  if (!account || (item.account && account !== item.account)) throw Object.assign(new Error('studio_account_mismatch'), {
+  if (!sameAccount(account, item.account)) throw Object.assign(new Error('studio_account_mismatch'), {
     accountCheck: { expected: item.account, actual: account || '', phase: 'before_submit' }
   });
   signal?.throwIfAborted();
@@ -425,23 +443,27 @@ async function readStudioAccount(page) {
   finally { await result.dispose(); }
 }
 
-function createProfileDriver({ profilePath, statisticsDiagnosticPath, browser = 'msedge', loginLaunch = launchStudioLogin, profileOpen = isBrowserProfileOpen, launch = (profile, options) => chromium.launchPersistentContext(profile, options) }) {
+function createProfileDriver({ profilePath, statisticsDiagnosticPath, browser = 'msedge', loginLaunch = launchStudioLogin, profileOpen = isBrowserProfileOpen, launch = (profile, options) => require('playwright').chromium.launchPersistentContext(profile, options) }) {
   let context;
   let page;
   let opening;
   let loginSession;
+  let closed = false;
   const isLoginOpen = async () => !context && (!!loginSession?.isRunning() || await profileOpen(profilePath, browser));
   async function ensureContext() {
     if (await isLoginOpen()) throw new Error('studio_login_window_open');
+    if (closed) throw new Error('operation_cancelled');
     if (!context) {
-      try { context = await launch(profilePath, { channel: browser, headless: false, viewport: null,
+      let launched;
+      try { launched = await launch(profilePath, { channel: browser, headless: false, viewport: null,
         chromiumSandbox: true, timezoneId: Intl.DateTimeFormat().resolvedOptions().timeZone }); }
       catch { throw new Error(browser === 'chrome' ? 'studio_chrome_unavailable' : 'studio_edge_unavailable'); }
+      if (closed) { await launched.close().catch(() => {}); throw new Error('operation_cancelled'); }
+      context = launched;
       context.on('close', () => { context = null; page = null; });
     }
   }
   async function open() {
-    if (await isLoginOpen()) throw new Error('studio_login_window_open');
     if (opening) return opening;
     opening = (async () => {
       await ensureContext();
@@ -462,6 +484,7 @@ function createProfileDriver({ profilePath, statisticsDiagnosticPath, browser = 
       // Release the profile before the user signs in through the ordinary browser.
       await context?.close();
       context = null; page = null;
+      if (closed) throw new Error('operation_cancelled');
       loginSession = await loginLaunch(profilePath, browser);
       return { open: true };
     },
@@ -479,7 +502,7 @@ function createProfileDriver({ profilePath, statisticsDiagnosticPath, browser = 
         await probe.bringToFront();
         stage = 'account';
         const account = await readStudioAccount(probe).catch(() => { throw new Error('studio_account_unavailable'); });
-        if (account !== expectedAccount) throw new Error('studio_account_mismatch');
+        if (!sameAccount(account, expectedAccount)) throw new Error('studio_account_mismatch');
         stage = 'counters';
         return await readStudioStatistics(probe, account, { days });
       } catch (error) {
@@ -512,19 +535,23 @@ function createProfileDriver({ profilePath, statisticsDiagnosticPath, browser = 
       }
     },
     async upload(item, signal) {
-      await open();
-      const activePage = page;
-      const abort = () => { activePage.close().catch(() => {}); };
+      if (signal.aborted) throw new Error('studio_interrupted_check_status');
+      let activePage;
+      const abort = () => { (activePage || page)?.close().catch(() => {}); };
       signal.addEventListener('abort', abort, { once: true });
       try {
+        await open();
+        activePage = page;
+        if (signal.aborted) abort();
+        signal.throwIfAborted();
         const prepared = await prepareStudioPage(activePage, item, signal);
         signal.throwIfAborted();
         if (Date.parse(item.scheduledAt) < Date.now() + 15 * 60000) throw new Error('studio_schedule_too_soon');
-        const button = await waitForScheduleButton(activePage, signal);
-        await button.click();
+        if (!isStudioRoute(new URL(activePage.url()), UPLOAD_PATH)) throw new Error('studio_login_required');
         // An ambiguous response is never retried automatically. The user can
         // inspect the browser and reconcile it from the queue.
         try {
+          await scheduleButton(activePage).click({ timeout: 2000 });
           await waitForSubmission(activePage, signal);
           return await confirmScheduled(activePage, item, prepared, { signal });
         } catch { throw new Error('studio_submission_needs_review'); }
@@ -535,7 +562,7 @@ function createProfileDriver({ profilePath, statisticsDiagnosticPath, browser = 
         throw failure;
       } finally { signal.removeEventListener('abort', abort); }
     },
-    async close() { await context?.close(); }
+    async close() { closed = true; await context?.close(); }
   };
 }
 
@@ -549,14 +576,16 @@ function createStudioDriver({ profilePath, launch, loginLaunch, profileOpen }) {
   let uploading = false;
   let uploadFinished = Promise.resolve();
   let finishUpload;
+  let closed = false;
   const transact = (fn) => {
     const operation = serial.then(async () => {
+      if (closed) throw new Error('operation_cancelled');
       if (!entries) {
         try {
           const saved = JSON.parse(await fs.readFile(registryPath, 'utf8'));
           if (!Array.isArray(saved) || saved.some(e => !e ||
             !/^(default|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.test(e.id) ||
-            (e.username !== '' && !/^[a-zA-Z0-9_.]{2,64}$/.test(e.username)) ||
+            (e.username !== '' && (typeof e.username !== 'string' || !/^[a-zA-Z0-9_.]{2,64}$/.test(e.username))) ||
             (e.browser !== undefined && !['msedge', 'chrome'].includes(e.browser)))) throw new Error();
           entries = saved;
         } catch (error) {
@@ -571,16 +600,18 @@ function createStudioDriver({ profilePath, launch, loginLaunch, profileOpen }) {
     return operation;
   };
   const driver = (entry) => {
+    if (closed) throw new Error('operation_cancelled');
     if (!drivers.has(entry.id)) drivers.set(entry.id, createProfileDriver({
       statisticsDiagnosticPath: path.join(path.dirname(profilePath), 'tiktok-statistics-diagnostic.json'),
       profilePath: entry.id === 'default' ? profilePath : path.join(path.dirname(profilePath), 'tiktok-studio-accounts', entry.id), browser: entry.browser || 'msedge', launch, loginLaunch, profileOpen
     }));
     return drivers.get(entry.id);
   };
-  async function save() {
+  async function save(next) {
     await fs.mkdir(path.dirname(registryPath), { recursive: true });
-    await fs.writeFile(`${registryPath}.tmp`, JSON.stringify(entries, null, 2), { mode: 0o600 });
+    await fs.writeFile(`${registryPath}.tmp`, JSON.stringify(next, null, 2), { mode: 0o600 });
     await fs.rename(`${registryPath}.tmp`, registryPath);
+    entries = next;
   }
   const accountList = () => {
     const seen = new Set();
@@ -591,16 +622,20 @@ function createStudioDriver({ profilePath, launch, loginLaunch, profileOpen }) {
     }));
   };
   async function detectAccounts() {
-    for (const entry of entries) {
-      if (await driver(entry).isLoginOpen()) throw new Error('studio_login_window_open');
-    }
+    if ((await Promise.all(entries.map(entry => driver(entry).isLoginOpen()))).some(Boolean)) throw new Error('studio_login_window_open');
+    const next = structuredClone(entries);
     let detected = false;
+    let changed = false;
     const visibleIds = new Set(accountList().map(entry => entry.id));
-    for (const entry of entries.filter(entry => visibleIds.has(entry.id))) {
+    for (const entry of next.filter(entry => visibleIds.has(entry.id))) {
       const username = await driver(entry).account();
-      if (username) { entry.username = username; detected = true; }
+      if (username) {
+        changed ||= entry.username !== username;
+        entry.username = username;
+        detected = true;
+      }
     }
-    await save();
+    if (changed) await save(next);
     return detected;
   }
   return {
@@ -624,7 +659,7 @@ function createStudioDriver({ profilePath, launch, loginLaunch, profileOpen }) {
       if (!['msedge', 'chrome'].includes(browser)) throw new Error('studio_browser_invalid');
       // Reuse an unfinished sign-in instead of creating unused profiles on each click.
       let entry = entries.find(e => !e.username && (e.browser || 'msedge') === browser);
-      if (!entry) { entry = { id: randomUUID(), username: '', browser }; entries.push(entry); await save(); }
+      if (!entry) { entry = { id: randomUUID(), username: '', browser }; await save([...entries, entry]); }
       await driver(entry).openLogin();
       return accountList();
     }),
@@ -637,7 +672,7 @@ function createStudioDriver({ profilePath, launch, loginLaunch, profileOpen }) {
     upload: async (item, signal) => {
       const target = await transact(async () => {
         if (uploading) throw new Error('operation_in_progress');
-        const entry = entries.find(e => e.username === item.account) || entries.find(e => e.id === 'default' && !e.username);
+        const entry = entries.find(e => sameAccount(e.username, item.account)) || entries.find(e => e.id === 'default' && !e.username);
         if (!entry) throw new Error('studio_account_unavailable');
         uploading = true;
         uploadFinished = new Promise(resolve => { finishUpload = resolve; });
@@ -646,7 +681,12 @@ function createStudioDriver({ profilePath, launch, loginLaunch, profileOpen }) {
       try { return await target.upload(item, signal); }
       finally { uploading = false; finishUpload(); }
     },
-    async close() { await serial; await Promise.all([...drivers.values()].map(d => d.close())); }
+    async close() {
+      closed = true;
+      await Promise.allSettled([...drivers.values()].map(d => d.close()));
+      await serial;
+      await uploadFinished;
+    }
   };
 }
 

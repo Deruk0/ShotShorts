@@ -46,9 +46,9 @@ async function fixture(t) {
     };
     newPage(); // Persistent browser contexts start with a blank tab.
     let onClose;
+    session.closeContext = async () => { session.closed = true; await Promise.all(session.pages.map(page => page.close())); onClose(); };
     return { on(_event, callback) { onClose = callback; }, async newPage() { return newPage(); },
-      pages: () => session.pages.filter(page => !page.isClosed()),
-      async close() { session.closed = true; await Promise.all(session.pages.map(page => page.close())); onClose(); } };
+      pages: () => session.pages.filter(page => !page.isClosed()), close: session.closeContext };
   };
   const profilePath = path.join(directory, 'tiktok-studio-profile');
   const driver = createStudioDriver({ profilePath, launch, loginLaunch, profileOpen });
@@ -155,8 +155,8 @@ test('additional accounts use isolated profiles and route correctly after restar
   const restarted = createStudioDriver({ profilePath, launch, loginLaunch, profileOpen });
   try {
     assert.deepEqual((await restarted.accounts()).map(entry => entry.username), ['first_account', 'second_account']);
-    const controller = new AbortController(); controller.abort();
-    await assert.rejects(restarted.upload({ account: 'second_account' }, controller.signal), /studio_interrupted_check_status/);
+    const controller = new AbortController();
+    await assert.rejects(restarted.upload({ account: 'Second_Account' }, controller.signal), /schedule_requires_five_minutes/);
     assert.equal(launches.at(-1), secondProfile);
     const before = launches.length;
     await assert.rejects(restarted.upload({ account: 'unknown_account' }, controller.signal), /studio_account_unavailable/);
@@ -190,8 +190,7 @@ test('repeated account refresh leaves no browser windows or spare upload tabs', 
 
 test('account refresh preserves an existing upload window and closes only its probe', async (t) => {
   const { driver, profilePath, sessions } = await fixture(t);
-  const controller = new AbortController(); controller.abort();
-  await assert.rejects(driver.upload({ account: '' }, controller.signal), /studio_interrupted_check_status/);
+  await assert.rejects(driver.upload({ account: '' }, new AbortController().signal), /schedule_requires_five_minutes/);
   const session = sessions.get(profilePath);
   session.username = 'saved_account';
   const uploadPage = session.pages[0];
@@ -236,7 +235,15 @@ test('refresh recovers after the browser is closed within the same app run', asy
   const { driver, profilePath, sessions, launches, finishLogin } = await fixture(t);
   await driver.open(); sessions.get(profilePath).username = 'saved_account'; finishLogin(profilePath);
   await driver.refreshAccounts();
-  await driver.close();
+  await assert.rejects(driver.upload({ account: 'saved_account' }, new AbortController().signal), /schedule_requires_five_minutes/);
+  await sessions.get(profilePath).closeContext();
   assert.equal((await driver.refreshAccounts())[0].username, 'saved_account');
-  assert.equal(launches.length, 2);
+  assert.equal(launches.length, 3);
+});
+
+test('a cancelled queued upload does not open a browser window', async (t) => {
+  const { driver, launches } = await fixture(t);
+  const controller = new AbortController(); controller.abort();
+  await assert.rejects(driver.upload({ account: '' }, controller.signal), /studio_interrupted_check_status/);
+  assert.equal(launches.length, 0);
 });

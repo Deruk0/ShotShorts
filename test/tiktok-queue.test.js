@@ -86,6 +86,7 @@ test('scheduled clips can be removed locally without affecting other plans or ca
   assert.equal(h.sent.length, 1);
   const restarted = createTikTokQueue({ storage: h.storage });
   assert.deepEqual((await restarted.get()).items, [remaining]);
+  assert.deepEqual((await restarted.addGenerated([clip('one')])).items, [remaining]);
 });
 
 test('removal cannot race with an active upload, but waiting clips can be removed', async () => {
@@ -309,6 +310,46 @@ test('failed storage writes do not overwrite the in-memory plan', async () => {
   await assert.rejects(h.queue.template({ ...template, title: 'Changed' }), /disk_full/);
   assert.equal((await h.queue.get()).template.title, template.title);
 });
+
+test('a confirmed upload survives a failed queue write without being sent again', async () => {
+  const h = harness();
+  await h.queue.template(template);
+  const state = await h.queue.addGenerated([clip('one'), clip('two')]);
+  const write = h.storage.write;
+  let failed = false;
+  h.storage.write = async next => {
+    if (!failed && next.items[0].status === 'scheduled') {
+      failed = true;
+      throw new Error('disk_full');
+    }
+    return write(next);
+  };
+  await h.queue.send({ ids: state.items.map(item => item.id), consent: true });
+  await h.queue.idle();
+  assert.ok(failed);
+  const recovered = await h.queue.get();
+  assert.equal(recovered.paused, true);
+  assert.deepEqual(recovered.items.map(item => item.status), ['scheduled', 'ready']);
+  assert.equal(h.sent.length, 1);
+  await h.queue.resume();
+  await h.queue.idle();
+  assert.equal(h.sent.length, 2);
+});
+
+test('an idle worker does not rewrite the queue or signal a second change', async () => {
+  const h = harness();
+  let writes = 0;
+  let changes = 0;
+  const queue = createTikTokQueue({
+    now: () => now,
+    storage: { read: h.storage.read, write: async state => { writes++; await h.storage.write(state); } },
+    notify: () => { changes++; }
+  });
+  await queue.resume();
+  await queue.idle();
+  assert.equal(writes, 1);
+  assert.equal(changes, 1);
+});
 test('invalid or past times cannot be enabled for automatic upload', async () => {
   const h = harness();
   await assert.rejects(h.queue.template({ ...template, firstAt: '2026-10-19T08:00:00Z', autoUpload: true }), /studio_schedule_too_soon/);
@@ -365,4 +406,70 @@ test('preset validation and failed writes leave the saved library unchanged', as
   h.failSave();
   await assert.rejects(h.queue.saveHashtagPreset({ id: state.hashtagPresets[0].id, name: 'Changed', tags: '#three', minCount: 1, maxCount: 1 }), /disk_full/);
   assert.deepEqual((await h.queue.get()).hashtagPresets, state.hashtagPresets);
+});
+
+
+test('one card uploads to two accounts and keeps both confirmations after restart', async () => {
+  const h = harness(); await h.queue.template(template);
+  const added = await h.queue.addGenerated([clip('one')]); const id = added.items[0].id;
+  await h.queue.send({ ids: [id], consent: true }); await h.queue.idle();
+  const first = (await h.queue.get()).items[0];
+  const update = { id, settings: first.settings, scheduledAt: first.scheduledAt, account: 'second_creator' };
+  const changed = await h.queue.update(update);
+  assert.equal(changed.items.length, 1); assert.equal(changed.items[0].id, id);
+  assert.equal(changed.items[0].status, 'draft'); assert.equal(changed.items[0].receipt, undefined);
+  assert.deepEqual(changed.items[0].deliveries, first.deliveries);
+  assert.equal(h.sent.length, 1, 'Saving settings does not trigger upload');
+  await h.queue.send({ ids: [id], consent: true }); await h.queue.idle();
+  const both = (await h.queue.get()).items[0];
+  assert.equal(both.id, id); assert.equal((await h.queue.get()).items.length, 1);
+  assert.deepEqual(both.deliveries.map(entry => entry.account), ['creator', 'second_creator']);
+  assert.deepEqual(both.deliveries[0], first.deliveries[0]);
+  assert.deepEqual(h.sent.map(item => item.account), ['creator', 'second_creator']);
+  const restarted = createTikTokQueue({ storage: h.storage, now: () => now });
+  assert.deepEqual((await restarted.get()).items[0].deliveries, both.deliveries);
+  const back = await restarted.update({ ...update, account: 'CREATOR' });
+  assert.equal(back.items[0].status, 'scheduled');
+  await assert.rejects(restarted.send({ ids: [id], consent: true }));
+  assert.equal(h.sent.length, 2);
+});
+
+test('old scheduled cards stay editable and their account is retained as history', async () => {
+  const old = { id: 'old', filePath: clip('old'), account: 'creator', scheduledAt: template.firstAt, status: 'scheduled', settings: { ...template }, receipt: { confirmed: true, remoteId: 'old-confirmation' } };
+  const h = harness({ saved: { version: 1, template, items: [old] } });
+  const changed = await h.queue.update({ id: 'old', account: 'second_creator', scheduledAt: template.firstAt, settings: { ...template, title: 'New account caption' } });
+  assert.equal(changed.items.length, 1); assert.equal(changed.items[0].status, 'draft');
+  assert.equal(changed.items[0].deliveries[0].account, 'creator');
+  assert.equal(changed.items[0].deliveries[0].receipt.remoteId, 'old-confirmation');
+  assert.equal(changed.items[0].deliveries[0].settings.title, template.title);
+  assert.equal(changed.items[0].settings.title, 'New account caption');
+});
+
+test('editing sent settings keeps history and prevents resending to a confirmed account', async () => {
+  const h = harness(); await h.queue.template(template);
+  const added = await h.queue.addGenerated([clip('one')]); const id = added.items[0].id;
+  await h.queue.send({ ids: [id], consent: true }); await h.queue.idle();
+  const first = (await h.queue.get()).items[0];
+  const changed = await h.queue.update({ id, account: 'creator', settings: { ...first.settings, title: 'Local edit' }, scheduledAt: '2020-01-01T00:00:00Z' });
+  assert.equal(changed.items[0].status, 'scheduled');
+  assert.deepEqual(changed.items[0].deliveries, first.deliveries);
+  await assert.rejects(h.queue.send({ ids: [id], consent: true }));
+  await assert.rejects(h.queue.update({ id, account: 'second_creator', settings: first.settings, scheduledAt: '2020-01-01T00:00:00Z' }), /schedule_time_in_past/);
+  assert.equal((await h.queue.get()).items.length, 1);
+});
+
+test('an unconfirmed second destination keeps the first confirmation and blocks unsafe edits', async () => {
+  let count = 0;
+  const h = harness({ upload: async () => ++count === 1 ? { confirmed: true } : { confirmed: false } });
+  await h.queue.template(template); const added = await h.queue.addGenerated([clip('one')]);
+  const id = added.items[0].id;
+  await h.queue.send({ ids: [id], consent: true }); await h.queue.idle();
+  await h.queue.update({ id, account: 'second_creator', settings: added.items[0].settings, scheduledAt: template.firstAt });
+  await h.queue.send({ ids: [id], consent: true }); await h.queue.idle();
+  const failed = (await h.queue.get()).items[0];
+  assert.equal(failed.status, 'needs_attention');
+  assert.deepEqual(failed.deliveries.map(entry => entry.account), ['creator']);
+  await assert.rejects(h.queue.update({ id, account: 'third_creator', settings: failed.settings, scheduledAt: template.firstAt }), /queue_item_not_editable/);
+  await h.queue.reconcile({ id, status: 'scheduled' });
+  assert.deepEqual((await h.queue.get()).items[0].deliveries.map(entry => entry.account), ['creator', 'second_creator']);
 });

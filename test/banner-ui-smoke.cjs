@@ -48,8 +48,31 @@ const { spawnSync } = require('node:child_process');
     await page.reload();
     await page.waitForFunction(() => document.querySelector('#banner-chroma-key').checked);
     assert.match(await page.locator('#txt-banner-chroma-key').textContent(), /Автохромакей/);
+    await electron.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('media:probe');
+      global.heldBannerProbes = [];
+      global.secondProbeStarted = new Promise(started => {
+        ipcMain.handle('media:probe', () => new Promise(resolve => {
+          global.heldBannerProbes.push(resolve);
+          if (global.heldBannerProbes.length === 2) started();
+        }));
+      });
+    });
+    await page.evaluate(() => {
+      const checkbox = document.querySelector('#banner-chroma-key');
+      checkbox.checked = false;
+      checkbox.dispatchEvent(new Event('change'));
+      checkbox.checked = true;
+      checkbox.dispatchEvent(new Event('change'));
+    });
+    await electron.evaluate(() => global.secondProbeStarted);
+    await electron.evaluate(() => global.heldBannerProbes[1]({ success: true, width: 100, height: 400 }));
+    await page.waitForFunction(() => bannerAspect === 4);
+    await electron.evaluate(() => global.heldBannerProbes[0]({ success: true, width: 100, height: 200 }));
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await page.evaluate(() => bannerAspect), 4);
     assert.deepEqual(errors, []);
-    console.log('PASS: Electron saves and reloads chroma key; actual MP4 thumbnails remove green and preserve red.');
+    console.log('PASS: Chromakey persistence, real MP4 thumbnails, and out-of-order preview responses.');
   } finally {
     if (electron) await electron.close();
     await fs.rm(temp, { recursive: true, force: true });

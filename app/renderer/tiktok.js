@@ -39,6 +39,7 @@
       tiktok_network_error: 'Cannot reach TikTok. Check your connection.', secure_storage_unavailable: 'Windows secure credential storage is unavailable.',
       credentials_unreadable: 'Saved TikTok credentials cannot be decrypted by this Windows user.',
       operation_in_progress: 'Wait for the current operation.', operation_cancelled: 'Operation stopped. Check publication status before retrying.',
+      invalid_publish_response: 'TikTok returned an unexpected response. Check the last publication status again.',
       post_pending_check_status: 'The last post is still processing. Check its status before posting again.',
       upload_interrupted_check_status: 'Upload interrupted. Check publication status before retrying.',
       commercial_disclosure_required: 'Select your brand, another brand, or both.', branded_content_cannot_be_private: 'Paid partnerships cannot use “Only me”.',
@@ -87,6 +88,7 @@
       commercial_disclosure_required: 'Выберите свой бренд, чужой бренд или оба варианта.', branded_content_cannot_be_private: 'Оплаченное партнёрство нельзя публиковать с видимостью «Только я».',
       disconnect_before_configuring: 'Отключите аккаунт перед сменой ключей приложения.',
       rate_limit_exceeded: 'Достигнут лимит запросов TikTok. Повторите позже.', access_token_invalid: 'Доступ TikTok истёк. Подключите аккаунт заново.',
+      invalid_publish_response: 'TikTok вернул неожиданный ответ. Проверьте статус последней публикации ещё раз.',
       spam_risk_too_many_posts: 'Достигнут лимит публикаций TikTok. Повторите позже.'
     }
   };
@@ -98,7 +100,7 @@
   let timer;
   let lastPost;
   const tr = (key) => words[lang][key] || words.en[key] || key;
-  const active = () => ['UPLOADING', 'PROCESSING_UPLOAD', 'PROCESSING_DOWNLOAD', 'UPLOAD_INTERRUPTED'].includes(lastPost?.status);
+  const active = () => !!lastPost && !['PUBLISH_COMPLETE', 'FAILED'].includes(lastPost.status);
   const result = async (promise) => {
     const response = await promise;
     if (!response.success) throw new Error(response.error);
@@ -167,12 +169,16 @@
     clearTimeout(timer);
     busy = true; $('error').textContent = ''; $('status').textContent = tr(message); controls();
     try { await action(); }
-    catch (err) { error(err); }
-    finally { busy = false; controls(); }
+    catch (err) { if ($('status').textContent === tr(message)) $('status').textContent = ''; error(err); }
+    finally {
+      busy = false; controls();
+      if (config.connected && active() && lastPost.status !== 'UPLOAD_INTERRUPTED' && !$('error').textContent) {
+        timer = setTimeout(checkStatus, 5000);
+      }
+    }
   }
   async function checkStatus() {
     await work(async () => { lastPost = await result(api.status()); renderPost(); });
-    if (active() && lastPost?.status !== 'UPLOAD_INTERRUPTED' && !$('error').textContent) timer = setTimeout(checkStatus, 5000);
   }
   async function refresh() {
     await work(async () => {
@@ -185,7 +191,6 @@
       $('setup').open = !config.hasSecret;
       renderAccount(true); $('status').textContent = ''; renderPost();
     });
-    if (lastPost && config.connected) timer = setTimeout(checkStatus, 5000);
   }
   async function selectFile(selected) {
     await work(async () => {
@@ -195,10 +200,10 @@
       $('file').textContent = tr('noFile');
       const media = await window.api.probeMedia(selectedPath);
       if (!media.success || media.isImage) throw new Error('video_probe_failed');
-      if (!media.thumbnail) throw new Error('video_probe_failed');
       filePath = selectedPath;
       $('file').textContent = filePath;
-      $('preview').src = media.thumbnail; $('preview').hidden = false;
+      if (media.thumbnail) { $('preview').src = media.thumbnail; $('preview').hidden = false; }
+      else $('preview').removeAttribute('src');
       $('status').textContent = ''; renderPost();
     });
   }
@@ -207,9 +212,15 @@
     $('secret').value = ''; $('setup').open = false; renderAccount(); $('status').textContent = tr('saved');
   }));
   $('connect').addEventListener('click', () => work(async () => {
-    const connected = await result(api.connect());
-    config = connected; creator = connected.creator; lastPost = connected.lastPost;
-    renderAccount(true); $('status').textContent = '';
+    try {
+      const connected = await result(api.connect());
+      config = connected; creator = connected.creator; lastPost = connected.lastPost;
+      renderAccount(true); $('status').textContent = '';
+    } catch (err) {
+      const saved = await result(api.state()).catch(() => null);
+      if (saved) { config = saved; lastPost = saved.lastPost; renderAccount(true); }
+      throw err;
+    }
   }, 'authorizing'));
   $('disconnect').addEventListener('click', () => work(async () => {
     config = await result(api.disconnect()); creator = null; lastPost = null; renderAccount(true); $('status').textContent = '';
@@ -230,11 +241,11 @@
       try { lastPost = await result(api.publish(input)); $('status').textContent = tr('uploaded'); }
       finally {
         $('consent').checked = false;
-        const saved = await result(api.state()); config = saved; lastPost = saved.lastPost;
+        const saved = await result(api.state()).catch(() => null);
+        if (saved) { config = saved; lastPost = saved.lastPost; }
       }
     });
     renderPost();
-    if (lastPost) timer = setTimeout(checkStatus, 5000);
   });
   $('composer').addEventListener('input', (event) => {
     if (event.target !== $('consent')) $('consent').checked = false;

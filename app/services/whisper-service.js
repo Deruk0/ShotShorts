@@ -12,10 +12,12 @@ const os = require('os');
 const path = require('path');
 const axios = require('axios');
 const ffmpeg = require('fluent-ffmpeg');
+const { probeMedia } = require('./media-info');
 const { HttpsProxyAgent } = require('https-proxy-agent');
 const { SocksProxyAgent } = require('socks-proxy-agent');
 const { normalizeGroqApiKeys, pickAvailableGroqKey, setGroqKeyCooldown } = require('./groq-key-utils');
 const { abortableSleep, isAbortError, onAbort, runFfmpegCommand, throwIfAborted } = require('./cancellation');
+const { planInterstitialSegments } = require('./banner-utils');
 
 // ---------------------------------------------------------------------------
 // ASS style presets
@@ -242,88 +244,66 @@ async function groqRequest(apiKey, audioPath, model, language, proxy, signal, ba
     fileStream.destroy();
   });
 
-  form.append('file', fileStream, {
-    filename: path.basename(audioPath),
-    contentType
-  });
-  form.append('model', model);
-  form.append('language', language);
-  form.append('response_format', 'verbose_json');
-  form.append('timestamp_granularities[]', 'segment');
-  form.append('timestamp_granularities[]', 'word');
-
-  const contentLength = await new Promise((resolve, reject) => {
-    form.getLength((err, length) => {
-      if (err) return reject(err);
-      resolve(length);
-    });
-  });
-
-  const config = {
-    headers: {
-      ...form.getHeaders(),
-      'Authorization': `Bearer ${apiKey}`,
-      'Content-Length': String(contentLength)
-    },
-    timeout: 300000,
-    maxContentLength: Infinity,
-    maxBodyLength: Infinity,
-    validateStatus: () => true,
-    signal
-  };
-
-  // Short internet-speed samples: axios fires onUploadProgress as bytes are
-  // handed to the socket; we throttle to ~300ms and compute a bps sample per
-  // interval. The renderer EMA-smooths these for the ETA and the speed readout.
-  if (typeof onUpload === 'function') {
-    let lastEmit = 0;
-    let lastLoaded = 0;
-    let lastTs = 0;
-    config.onUploadProgress = (e) => {
-      const loaded = Math.max(0, Number(e?.loaded) || 0);
-      const total = Math.max(1, Number(e?.total) || contentLength);
-      const now = Date.now();
-      const finished = total > 0 && loaded >= total;
-      if (!finished && now - lastEmit < 300) return;
-      const dtMs = lastTs ? now - lastTs : 0;
-      const bps = dtMs > 150 ? ((loaded - lastLoaded) / dtMs) * 1000 : 0;
-      lastEmit = now;
-      lastLoaded = loaded;
-      lastTs = now;
-      try { onUpload({ loaded, total, bps, ts: now }); } catch {}
-    };
-  }
-
-  const agent = buildProxyAgent(proxy);
-  if (agent) {
-    config.httpsAgent = agent;
-    console.log(`[Groq] Using proxy: ${proxy.type}://${proxy.host}:${proxy.port}`);
-  } else {
-    console.log(`[Groq] No proxy configured, going direct. Proxy data:`, JSON.stringify(proxy));
-  }
-
-  let response;
   try {
-    response = await axios.post(
-      endpoint,
-      form,
-      config
-    );
+    form.append('file', fileStream, {
+      filename: path.basename(audioPath),
+      contentType,
+      knownLength: fileSize
+    });
+    form.append('model', model);
+    form.append('language', language);
+    form.append('response_format', 'verbose_json');
+    form.append('timestamp_granularities[]', 'segment');
+    form.append('timestamp_granularities[]', 'word');
+    const contentLength = form.getLengthSync();
+
+    const config = {
+      headers: {
+        ...form.getHeaders(),
+        'Authorization': `Bearer ${apiKey}`,
+        'Content-Length': String(contentLength)
+      },
+      timeout: 300000,
+      maxContentLength: Infinity,
+      maxBodyLength: Infinity,
+      validateStatus: () => true,
+      signal
+    };
+
+    if (typeof onUpload === 'function') {
+      let lastLoaded = 0;
+      let lastTs = 0;
+      config.onUploadProgress = (e) => {
+        const loaded = Math.max(0, Number(e?.loaded) || 0);
+        const total = Math.max(1, Number(e?.total) || contentLength);
+        const now = Date.now();
+        const finished = loaded >= total;
+        if (!finished && now - lastTs < 300) return;
+        const dtMs = lastTs ? now - lastTs : 0;
+        const bps = dtMs > 150 ? ((loaded - lastLoaded) / dtMs) * 1000 : Number(e?.rate) || 0;
+        lastLoaded = loaded;
+        lastTs = now;
+        try { onUpload({ loaded, total, bps, ts: now }); } catch {}
+      };
+    }
+
+    const agent = buildProxyAgent(proxy);
+    if (agent) {
+      config.proxy = false;
+      config.httpAgent = agent;
+      config.httpsAgent = agent;
+    }
+    const response = await axios.post(endpoint, form, config);
+
+    if (response.status >= 200 && response.status < 300) return response.data;
+
+    const err = new Error(`Transcription failed with status ${response.status}. Upload bytes=${contentLength}, audio bytes=${fileSize}`);
+    err.response = response;
+    throw err;
   } finally {
     cleanupAbort();
+    fileStream.destroy();
   }
-
-  if (response.status >= 200 && response.status < 300) {
-    return response.data;
-  }
-
-  const serverHint = response.headers?.server || response.headers?.via || 'unknown';
-  const bodyText = typeof response.data === 'string'
-    ? response.data
-    : JSON.stringify(response.data || {});
-  const err = new Error(`Groq transcription failed with status ${response.status}. Upload bytes=${contentLength}, audio bytes=${fileSize}, server=${serverHint}, body=${bodyText.slice(0, 400)}`);
-  err.response = response;
-  throw err;
 }
 
 // Transient network/server errors worth retrying (socket resets, timeouts,
@@ -488,21 +468,9 @@ async function groqRequestWithRetry(apiKeys, audioPath, model, language, proxy, 
 // WhisperService
 // ---------------------------------------------------------------------------
 class WhisperService {
-  constructor() {
-    this.apiKeys = [];
+  constructor(tempDir = os.tmpdir()) {
     this.proxy = null;
-  }
-
-  /**
-   * Set Groq API keys.
-   * @param {string[]|string} keys  One or more Groq API keys (gsk_...)
-   */
-  setApiKeys(keys) {
-    this.apiKeys = normalizeGroqApiKeys(Array.isArray(keys) ? keys : [keys]);
-  }
-
-  setApiKey(key) {
-    this.setApiKeys(key ? [key] : []);
+    this.tempDir = tempDir;
   }
 
   /**
@@ -514,22 +482,11 @@ class WhisperService {
   }
 
   async _getAudioDuration(audioPath, signal) {
-    throwIfAborted(signal);
-    return new Promise((resolve, reject) => {
-      ffmpeg.ffprobe(audioPath, (err, metadata) => {
-        if (err) return reject(err);
-        try {
-          throwIfAborted(signal);
-          resolve(Number(metadata?.format?.duration) || 0);
-        } catch (abortErr) {
-          reject(abortErr);
-        }
-      });
-    });
+    const data = await probeMedia(audioPath, signal);
+    return Number(data.format?.duration) || 0;
   }
 
-  async _splitAudioIntoChunks(audioPath, chunkDurationSec, onProgress, signal) {
-    const totalDuration = await this._getAudioDuration(audioPath, signal);
+  async _splitAudioIntoChunks(audioPath, totalDuration, chunkDurationSec, onProgress, signal) {
     if (!totalDuration || totalDuration <= chunkDurationSec) {
       return [{ path: audioPath, offsetSec: 0, durationSec: totalDuration || 0, cleanup: false }];
     }
@@ -538,31 +495,34 @@ class WhisperService {
     let offsetSec = 0;
     let index = 0;
 
-    while (offsetSec < totalDuration) {
-      throwIfAborted(signal);
-      const durationSec = Math.min(chunkDurationSec, totalDuration - offsetSec);
-      const outPath = path.join(os.tmpdir(), `ss_whisper_chunk_${Date.now()}_${index}.mp3`);
+    try {
+      while (offsetSec < totalDuration) {
+        throwIfAborted(signal);
+        const durationSec = Math.min(chunkDurationSec, totalDuration - offsetSec);
+        const outPath = path.join(this.tempDir, `ss_whisper_chunk_${Date.now()}_${index}.mp3`);
+        chunks.push({ path: outPath, offsetSec, durationSec, cleanup: true });
+        await runFfmpegCommand(
+          ffmpeg(audioPath)
+            .setStartTime(offsetSec)
+            .setDuration(durationSec)
+            .audioCodec('libmp3lame')
+            .audioChannels(1)
+            .audioFrequency(16000)
+            .audioBitrate('32k')
+            .format('mp3')
+            .output(outPath),
+          { signal }
+        );
 
-      await runFfmpegCommand(
-        ffmpeg(audioPath)
-          .setStartTime(offsetSec)
-          .setDuration(durationSec)
-          .audioCodec('libmp3lame')
-          .audioChannels(1)
-          .audioFrequency(16000)
-          .audioBitrate('32k')
-          .format('mp3')
-          .output(outPath),
-        { signal }
-      );
-
-      chunks.push({ path: outPath, offsetSec, durationSec, cleanup: true });
-      index++;
-      offsetSec += chunkDurationSec;
-      onProgress?.(`Prepared Whisper chunk ${index} (${Math.round(offsetSec)}s / ${Math.round(totalDuration)}s)…`);
+        index++;
+        offsetSec += durationSec;
+        onProgress?.(`Prepared Whisper chunk ${index} (${Math.round(offsetSec)}s / ${Math.round(totalDuration)}s)…`);
+      }
+      return chunks;
+    } catch (error) {
+      await Promise.all(chunks.map(chunk => fs.promises.unlink(chunk.path).catch(() => {})));
+      throw error;
     }
-
-    return chunks;
   }
 
   async _splitExistingChunk(chunk, onProgress, signal) {
@@ -571,8 +531,8 @@ class WhisperService {
       throw new Error('Whisper chunk is still too large and cannot be split further.');
     }
 
-    const firstPath = path.join(os.tmpdir(), `ss_whisper_resplit_${Date.now()}_a.mp3`);
-    const secondPath = path.join(os.tmpdir(), `ss_whisper_resplit_${Date.now()}_b.mp3`);
+    const firstPath = path.join(this.tempDir, `ss_whisper_resplit_${Date.now()}_a.mp3`);
+    const secondPath = path.join(this.tempDir, `ss_whisper_resplit_${Date.now()}_b.mp3`);
 
     const renderPiece = async (startSec, durationSec, outPath) => {
       throwIfAborted(signal);
@@ -605,8 +565,13 @@ class WhisperService {
 
     const secondDuration = Math.max(0, chunk.durationSec - halfDuration);
     onProgress?.(`Whisper chunk still too large. Splitting ${Math.round(chunk.durationSec)}s chunk into two smaller parts…`);
-    await renderPiece(0, halfDuration, firstPath);
-    await renderPiece(halfDuration, secondDuration, secondPath);
+    try {
+      await renderPiece(0, halfDuration, firstPath);
+      await renderPiece(halfDuration, secondDuration, secondPath);
+    } catch (error) {
+      await Promise.all([firstPath, secondPath].map(file => fs.promises.unlink(file).catch(() => {})));
+      throw error;
+    }
 
     return [
       { path: firstPath, offsetSec: chunk.offsetSec, durationSec: halfDuration, cleanup: true },
@@ -616,33 +581,35 @@ class WhisperService {
 
   _parseVerboseResult(result) {
     const segments = [];
+    const normalizeWords = words => (Array.isArray(words) ? words : [])
+      .map(word => ({ word: String(word?.word ?? '').trim(), start: Number(word?.start), end: Number(word?.end) }))
+      .filter(word => word.word && Number.isFinite(word.start) && Number.isFinite(word.end) && word.end > word.start)
+      .sort((a, b) => a.start - b.start);
+    const allWords = normalizeWords(result?.words);
 
-    if (Array.isArray(result.segments) && result.segments.length > 0) {
+    if (Array.isArray(result?.segments) && result.segments.length > 0) {
       for (const seg of result.segments) {
-        const words = [];
-        if (result.words && Array.isArray(result.words)) {
-          for (const w of result.words) {
-            if (w.start >= seg.start && w.start < seg.end) {
-              words.push({
-                word: w.word,
-                start: w.start,
-                end: w.end
-              });
-            }
+        const start = Number(seg?.start);
+        const end = Number(seg?.end);
+        if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+        const words = normalizeWords(seg.words);
+        if (!words.length && allWords.length) {
+          let left = 0;
+          let right = allWords.length;
+          while (left < right) {
+            const middle = Math.floor((left + right) / 2);
+            if (allWords[middle].start < start) left = middle + 1;
+            else right = middle;
           }
+          for (let i = left; i < allWords.length && allWords[i].start < end; i++) words.push(allWords[i]);
         }
-        segments.push({
-          start: seg.start,
-          end: seg.end,
-          text: seg.text.trim(),
-          words
-        });
+        const text = String(seg.text ?? '').trim() || words.map(word => word.word).join(' ');
+        if (text) segments.push({ start, end, text, words });
       }
-      return segments;
+      if (segments.length) return segments.sort((a, b) => a.start - b.start);
     }
 
-    if (result.words && Array.isArray(result.words) && result.words.length > 0) {
-      const allWords = result.words.map((w) => ({ word: w.word, start: w.start, end: w.end }));
+    if (allWords.length) {
       let segStart = allWords[0].start;
       let segWords = [];
       let prevEnd = allWords[0].start;
@@ -663,7 +630,7 @@ class WhisperService {
       return segments;
     }
 
-    if (result.text) {
+    if (typeof result?.text === 'string' && result.text.trim()) {
       segments.push({
         start: 0,
         end: 0,
@@ -690,17 +657,21 @@ class WhisperService {
     }));
   }
 
-  async _transcribeChunked(audioPath, language, proxy, onProgress, signal, modelChain, onUpload = null) {
+  async _transcribeChunked(audioPath, language, proxy, onProgress, signal, modelChain, onUpload, rejectedFullUpload = false) {
     throwIfAborted(signal);
     const fileSize = fs.statSync(audioPath).size;
     const totalDuration = await this._getAudioDuration(audioPath, signal);
     const estimatedChunkDuration = totalDuration > 0
       ? Math.floor((totalDuration * MAX_DIRECT_UPLOAD_BYTES) / Math.max(fileSize, 1) * 0.85)
       : MAX_CHUNK_DURATION_SEC;
-    const chunkDurationSec = Math.max(MIN_CHUNK_DURATION_SEC, Math.min(MAX_CHUNK_DURATION_SEC, estimatedChunkDuration || MAX_CHUNK_DURATION_SEC));
+    const retryLimit = rejectedFullUpload ? Math.floor(totalDuration / 2) : MAX_CHUNK_DURATION_SEC;
+    const chunkDurationSec = Math.max(MIN_CHUNK_DURATION_SEC, Math.min(MAX_CHUNK_DURATION_SEC, retryLimit, estimatedChunkDuration || MAX_CHUNK_DURATION_SEC));
+    if (rejectedFullUpload && chunkDurationSec >= totalDuration) {
+      throw new Error('The transcription provider rejected the upload, and the audio is too short to split further.');
+    }
 
     onProgress?.(`Audio is too large for a single upload. Splitting into ~${Math.round(chunkDurationSec / 60)} min chunks…`);
-    const chunks = await this._splitAudioIntoChunks(audioPath, chunkDurationSec, onProgress, signal);
+    const chunks = await this._splitAudioIntoChunks(audioPath, totalDuration, chunkDurationSec, onProgress, signal);
     const fullSegments = [];
     // Sticky chain cursor: once a model is skipped, later chunks keep using
     // the model that last worked.
@@ -782,7 +753,7 @@ class WhisperService {
         if (isAbortError(err)) throw err;
         if (!isPayloadTooLargeError(err)) throw err;
         onProgress?.('The provider rejected the full upload with 413. Retrying with chunking…');
-        segments = await this._transcribeChunked(audioPath, language, proxy, onProgress, signal, modelChain, opts.onUpload);
+        segments = await this._transcribeChunked(audioPath, language, proxy, onProgress, signal, modelChain, opts.onUpload, true);
       }
     }
 
@@ -930,24 +901,24 @@ class WhisperService {
     // Each subtitle event shifts forward by the total pause time that starts
     // before it, so text never renders on top of the banner window.
     const inter = subtitleOptions.interstitial;
-    const interInterval = inter ? Math.max(1, Number(inter.intervalSec) || 0) : 0;
-    const interDuration = inter ? Math.max(0, Number(inter.durationSec) || 0) : 0;
+    const clipDuration = subtitleOptions.clipDuration || segments.reduce((end, seg) => Math.max(end, seg.end || 0), 0);
+    const windows = inter ? planInterstitialSegments(clipDuration, inter.intervalSec, inter.durationSec)
+      .segments.filter(seg => seg.type === 'window') : [];
     const shiftForInterstitial = (t) => {
-      const tt = Math.max(0, Number(t) || 0);
-      if (!(interInterval > 0) || !(interDuration > 0)) return tt;
-      return tt + interDuration * Math.floor(tt / interInterval);
+      let output = t;
+      for (const window of windows) {
+        if (window.start > t) break;
+        output += window.duration;
+      }
+      return output;
     };
-    // Window k occupies [k*(I+D)-D, k*(I+D)) on the output timeline. A
-    // subtitle event that straddles a window start is cut exactly when the
-    // banner appears — text disappears together with the paused video.
     const clipAtWindowStart = (s, e) => {
-      if (!(interInterval > 0) || !(interDuration > 0)) return e;
-      let k = Math.max(1, Math.ceil((s + interDuration) / (interInterval + interDuration)));
-      while (k < 100000) {
-        const winStart = k * (interInterval + interDuration) - interDuration;
-        if (winStart >= e) return e;
-        if (winStart > s) return winStart;
-        k += 1;
+      let elapsed = 0;
+      for (const window of windows) {
+        const start = window.start + elapsed;
+        if (start >= e) break;
+        if (start > s) return start;
+        elapsed += window.duration;
       }
       return e;
     };
@@ -985,8 +956,8 @@ class WhisperService {
         let idx = 0;
         while (idx < timedWords.length) {
           const chunk = timedWords.slice(idx, idx + wordsPerLine);
-          const cStartAbs = Number(chunk[0].start || seg.start);
-          const cEndAbsRaw = Number(chunk[chunk.length - 1].end || seg.end);
+          const cStartAbs = Number(chunk[0].start ?? seg.start);
+          const cEndAbsRaw = Number(chunk[chunk.length - 1].end ?? seg.end);
           const cEndAbsCapped = Math.min(cEndAbsRaw, cStartAbs + maxLineMs / 1000);
 
           const cStartRaw = Math.max(0, cStartAbs - offsetSec);
@@ -998,7 +969,7 @@ class WhisperService {
           if (karaoke) {
             for (let wi = 0; wi < chunk.length; wi++) {
               const w = chunk[wi];
-              const wStart = Number(w.start || cStartRaw);
+              const wStart = Number(w.start ?? cStartAbs);
               const nextStart = wi < chunk.length - 1 ? Number(chunk[wi + 1].start || w.end || wStart) : Number(w.end || cEndRaw);
               const ws = shiftForInterstitial(Math.max(0, wStart - offsetSec));
               const we = clipAtWindowStart(ws, Math.max(ws + 0.06, shiftForInterstitial(Math.min(cEndRaw, nextStart - offsetSec))));

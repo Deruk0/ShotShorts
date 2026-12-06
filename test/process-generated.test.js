@@ -25,7 +25,7 @@ function harness(mode, outcome, failQueue = false) {
     return path.resolve(`fixture-clip-${chunk.index}.mp4`);
   };
   const command = {};
-  for (const method of ['audioCodec', 'audioChannels', 'audioFrequency', 'audioBitrate', 'format', 'output', 'on']) command[method] = () => command;
+  for (const method of ['noVideo', 'audioCodec', 'audioChannels', 'audioFrequency', 'audioBitrate', 'format', 'output', 'on']) command[method] = () => command;
   const overrides = {
     electron: { ipcMain: { handle: (name, fn) => handlers.set(name, fn), on: (name, fn) => handlers.set(name, fn) },
       BrowserWindow: { fromWebContents: () => ({ webContents: { send() {} } }) } },
@@ -37,6 +37,7 @@ function harness(mode, outcome, failQueue = false) {
       reset() {} cancel() {}
       extractAudio() { return Promise.resolve('fixture.wav'); }
       getVideoDuration() { return Promise.resolve(120); }
+      getMediaDimensions() { return Promise.resolve({ durationSec: 120, hasAudio: true }); }
       getBackgroundVideos() { return ['background.mp4']; }
       assembleVideo(...args) { return render(...args); }
       assembleCinemaClip(...args) { return render(...args); }
@@ -71,6 +72,7 @@ for (const mode of ['stories', 'cinema']) {
       const result = await h.run();
       assert.equal(h.beforeSecond(), 1);
       assert.deepEqual(h.delivered, (outcome === 'success' ? [1, 2] : [1]).map(index => path.resolve(`fixture-clip-${index}.mp4`)));
+      assert.deepEqual([...result.outputFiles], h.delivered);
       assert.equal(result.success, outcome === 'success');
       if (outcome === 'cancelled') assert.equal(result.cancelled, true);
     });

@@ -5,9 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com" />
   <title>ShotShorts</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=Inter:wght@400;700&family=JetBrains+Mono:wght@400;700&family=Montserrat:wght@500;700&family=Oswald:wght@500;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css?v=20260715g" />
 </head>
 <body>
@@ -36,30 +33,26 @@
 
         <div>
           <div class="section-title" id="txt-source-title">Source Audio / Video</div>
-          <div class="file-picker" id="pick-source">
-            <div>
-              <span class="label" id="source-label">Click to select the source audio or video file…</span>
-            </div>
-          </div>
+          <button type="button" class="file-picker" id="pick-source" aria-describedby="txt-source-title">
+            <span class="label" id="source-label">Click to select the source audio or video file…</span>
+          </button>
         </div>
 
         <div id="bg-section">
           <div class="section-title" id="txt-bg-title">Background Videos Folder</div>
-          <div class="file-picker" id="pick-background">
-            <div>
-              <span class="label" id="bg-label">Click to select the ADHD background videos folder…</span>
-            </div>
-          </div>
+          <button type="button" class="file-picker" id="pick-background" aria-describedby="txt-bg-title">
+            <span class="label" id="bg-label">Click to select the ADHD background videos folder…</span>
+          </button>
         </div>
 
         <div>
           <div class="section-title" id="txt-output-title">Output Folder</div>
-          <div class="file-picker" id="pick-output">
-            <div>
-              <span class="label" id="output-label">Click to select where to save generated videos…</span>
-            </div>
-          </div>
+          <button type="button" class="file-picker" id="pick-output" aria-describedby="txt-output-title">
+            <span class="label" id="output-label">Click to select where to save generated videos…</span>
+          </button>
         </div>
+
+        <button type="button" class="btn btn-secondary" data-open-settings="scene" data-sat-ru="Конструктор сцены">Scene Builder</button>
 
         <p class="warning" id="no-keys-warning" style="display:none">Add at least one AI model in Settings before generating.</p>
 
@@ -89,542 +82,809 @@
     </div>
 
     <!-- SETTINGS TAB -->
-    <div class="tab-content" id="tab-settings" style="display:none">
-
-      <div class="settings-section">
-        <div class="section-title" id="txt-app-lang-title">App Language</div>
-        <div class="field-group">
-          <label class="field-label" id="txt-interface-lang-label" for="app-language">Interface Language</label>
-          <select id="app-language">
-            <option value="en" selected>English</option>
-            <option value="ru">Русский</option>
-          </select>
-        </div>
-        <div class="field-group">
-          <label class="field-label" id="txt-theme-label" for="app-theme">Color Theme</label>
-          <select id="app-theme" class="strict-select">
-            <optgroup id="app-theme-current-group" label="Current palettes">
-              <option value="dark" selected>Graphite</option>
-              <option value="light">Paper</option>
-              <option value="copper">Copper Night</option>
-              <option value="clay">Terracotta</option>
-              <option value="forest">Forest Linen</option>
-              <option value="wine">Wine Blush</option>
-              <option value="violet">Violet Ink</option>
-              <option value="coral">Coral Reef</option>
-              <option value="midnight">Night Slate</option>
-              <option value="rose">Raspberry Silk</option>
-              <option value="lime">Carbon Lime</option>
-              <option value="signal">Signal Steel</option>
-              <option value="apricot">Peach Amethyst</option>
-            </optgroup>
-            <optgroup id="app-theme-classic-group" label="Classic palettes">
-              <option value="milk">Vanilla</option>
-              <option value="electric">Electric Lime</option>
-              <option value="sunset">Sunset Pop</option>
-              <option value="lagoon">Lagoon</option>
-              <option value="berry">Berry Punch</option>
-            </optgroup>
-          </select>
-        </div>
-      </div>
-
-      <div class="divider"></div>
-
-      <div class="settings-section">
-        <div class="section-title" id="txt-custom-models-title">Custom AI Models</div>
-        <p class="hint" id="custom-models-hint" style="margin-top:0">A provider holds the shared Base URL and API key — add several models to one provider to reuse the same credentials. Build fallback chains so generation automatically switches to the next model when one hits limits.</p>
-
-        <p class="subsection-title collapsible-title" id="title-providers" title="Collapse / expand">
-          <span class="chevron">▾</span>1. <span id="txt-prov-title">Providers</span><span class="list-count" id="count-providers"></span>
-        </p>
-        <div class="collapsible-body" id="body-providers">
-          <div class="custom-model-form">
+    <div class="tab-content settings-shell" id="tab-settings" style="display:none">
+      <nav class="settings-menu" id="settings-menu" aria-label="Settings pages">
+        <button type="button" class="settings-menu-item" data-settings-target="interface" aria-controls="settings-interface" aria-current="page" data-sat-ru="Оформление">Appearance</button>
+        <button type="button" class="settings-menu-item" data-settings-target="providers" aria-controls="settings-providers" data-sat-ru="Провайдеры ИИ">AI providers</button>
+        <button type="button" class="settings-menu-item" data-settings-target="proxy" aria-controls="settings-proxy" data-sat-ru="Сеть">Network</button>
+        <button type="button" class="settings-menu-item" data-settings-target="generation" aria-controls="settings-generation" data-sat-ru="Генерация">Generation</button>
+        <button type="button" class="settings-menu-item" data-settings-target="subtitles" aria-controls="settings-subtitles" data-sat-ru="Субтитры">Subtitles</button>
+        <button type="button" class="settings-menu-item" data-settings-target="satisfying" aria-controls="tab-satisfying" data-sat-ru="Залипалки">Satisfying loops</button>
+        <button type="button" class="settings-menu-item" data-settings-target="scene" aria-controls="tab-scene" data-sat-ru="Конструктор сцены">Scene builder</button>
+        <button type="button" class="settings-menu-item" data-settings-target="stats" aria-controls="settings-stats" data-sat-ru="Статистика">Statistics</button>
+      </nav>
+      <div class="settings-pages" id="settings-pages">
+        <section class="settings-page" id="settings-interface" data-settings-page="interface">
+          <div class="settings-section">
+            <div class="section-title" id="txt-app-lang-title">Appearance</div>
             <div class="field-group">
-              <label class="field-label" id="txt-cp-name" for="cp-name">Name (optional)</label>
-              <input type="text" id="cp-name" placeholder="Groq" />
-            </div>
-            <div class="field-group">
-              <label class="field-label" id="txt-cp-url" for="cp-url">Base URL</label>
-              <input type="text" id="cp-url" placeholder="https://api.groq.com/openai/v1" />
-            </div>
-            <div class="field-group">
-              <label class="field-label" id="txt-cp-key" for="cp-key">API Key</label>
-              <input type="password" id="cp-key" placeholder="gsk_…" />
-            </div>
-            <button class="btn btn-primary" id="btn-add-provider" disabled>Add Provider</button>
-          </div>
-          <div class="key-list" id="provider-list"></div>
-        </div>
-
-        <p class="subsection-title collapsible-title" id="title-models" title="Collapse / expand">
-          <span class="chevron">▾</span>2. <span id="txt-models-title">Models</span><span class="list-count" id="count-models"></span>
-        </p>
-        <div class="collapsible-body" id="body-models">
-          <div class="custom-model-form">
-            <div class="field-group">
-              <label class="field-label" id="txt-cm-provider" for="cm-provider">Provider</label>
-              <select id="cm-provider" class="strict-select"></select>
-            </div>
-            <div class="field-group">
-              <label class="field-label" id="txt-cm-model" for="cm-model">Model ID</label>
-              <input type="text" id="cm-model" placeholder="whisper-large-v3" />
-            </div>
-            <div class="field-group">
-              <label class="field-label" id="txt-cm-name" for="cm-name">Display name (optional)</label>
-              <input type="text" id="cm-name" placeholder="Whisper Large v3" />
-            </div>
-            <button class="btn btn-primary" id="btn-add-model" disabled>Add Model</button>
-          </div>
-          <div class="key-list" id="custom-model-list"></div>
-        </div>
-
-        <p class="subsection-title collapsible-title" id="title-chains" title="Collapse / expand">
-          <span class="chevron">▾</span>3. <span id="txt-chains-title">Fallback chains</span>
-        </p>
-        <div class="collapsible-body" id="body-chains">
-          <div class="chain-block">
-            <label class="field-label" id="txt-chain-tc" for="chain-tc-select">Transcription chain</label>
-            <div class="input-row">
-              <select id="chain-tc-select" class="strict-select"></select>
-              <button class="btn btn-secondary" id="btn-chain-tc-add" disabled>Add</button>
-            </div>
-            <div class="key-list chain-list" id="chain-tc-list"></div>
-          </div>
-          <div class="chain-block" style="margin-top:16px;">
-            <label class="field-label" id="txt-chain-ac" for="chain-ac-select">Analysis chain</label>
-            <div class="input-row">
-              <select id="chain-ac-select" class="strict-select"></select>
-              <button class="btn btn-secondary" id="btn-chain-ac-add" disabled>Add</button>
-            </div>
-            <div class="key-list chain-list" id="chain-ac-list"></div>
-          </div>
-          <p class="hint" id="chains-hint" style="margin-top:10px;">Models are tried in order: when one hits rate limits or fails, the next one takes over automatically.</p>
-        </div>
-      </div>
-
-      <div class="divider"></div>
-
-      <div class="settings-section">
-        <div class="section-title" style="justify-content:space-between">
-          <span id="txt-proxy-title">Proxy Configuration</span>
-          <label class="toggle-label"><input type="checkbox" id="proxy-toggle" /> <span id="txt-enable-proxy">Enable</span></label>
-        </div>
-        <div class="proxy-grid" id="proxy-fields" style="opacity:0.4;pointer-events:none">
-          <div class="field-group">
-            <label class="field-label" id="txt-proxy-type" for="proxy-type">Type</label>
-            <select id="proxy-type">
-              <option value="http">HTTP</option>
-              <option value="https">HTTPS</option>
-              <option value="socks5">SOCKS5</option>
-            </select>
-          </div>
-          <div class="field-group">
-            <label class="field-label" id="txt-proxy-host">Host</label>
-            <input type="text" id="proxy-host" placeholder="proxy.example.com" />
-          </div>
-          <div class="field-group">
-            <label class="field-label" id="txt-proxy-port">Port</label>
-            <input type="text" id="proxy-port" placeholder="8080" />
-          </div>
-          <div class="field-group">
-            <label class="field-label" id="txt-proxy-user">Username (optional)</label>
-            <input type="text" id="proxy-user" placeholder="user" />
-          </div>
-          <div class="field-group">
-            <label class="field-label" id="txt-proxy-pass">Password (optional)</label>
-            <input type="password" id="proxy-pass" placeholder="••••••••" />
-          </div>
-        </div>
-      </div>
-
-      <div class="divider"></div>
-
-      <div class="settings-section">
-        <div class="section-title" id="txt-mode-title">Generation Mode</div>
-        <div class="mode-switch mode-switch-settings" id="mode-switch">
-          <button type="button" class="mode-btn active" id="mode-stories" data-mode="stories">Stories</button>
-          <button type="button" class="mode-btn" id="mode-cinema" data-mode="cinema">Cinema</button>
-        </div>
-        <p class="mode-hint" id="txt-mode-hint">Find complete stories in a long recording and render vertical clips with backgrounds.</p>
-      </div>
-
-      <div class="divider"></div>
-
-      <div class="settings-section">
-        <div class="section-title" id="txt-presets-title">Presets</div>
-        <div class="preset-grid">
-          <div class="field-group">
-            <label class="field-label" id="txt-preset-select-label" for="preset-select">Active Preset</label>
-            <select id="preset-select">
-              <option value="">No preset selected</option>
-            </select>
-          </div>
-          <div class="field-group">
-            <label class="field-label" id="txt-preset-name-label">New Preset Name</label>
-            <div class="input-row">
-              <input type="text" id="preset-name-input" placeholder="Preset name" />
-              <button class="btn btn-primary" id="btn-create-preset" disabled>Create</button>
-            </div>
-          </div>
-        </div>
-        <div class="preset-actions">
-          <button class="btn btn-secondary" id="btn-save-preset" disabled>Save Current</button>
-          <button class="btn btn-danger" id="btn-delete-preset" disabled>Delete Preset</button>
-        </div>
-        <p class="hint" id="presets-hint">Create presets to save AI models, proxy, subtitle settings, language, and selected folders/files.</p>
-      </div>
-
-      <div class="divider"></div>
-
-      <div class="settings-section" id="stories-length-section">
-        <div class="section-title" id="txt-stories-title">Stories Mode</div>
-        <p class="hint" id="stories-settings-hint" style="margin-top:0">These options apply when the Generator is switched to Stories mode.</p>
-        <div class="cinema-duration-row">
-          <div class="field-group">
-            <label class="field-label" id="txt-stories-target-min-label" for="stories-target-min-sec">Target Min Length (sec)</label>
-            <input type="number" id="stories-target-min-sec" min="15" max="1800" step="1" value="90" />
-          </div>
-          <div class="field-group">
-            <label class="field-label" id="txt-stories-target-max-label" for="stories-target-max-sec">Target Max Length (sec)</label>
-            <input type="number" id="stories-target-max-sec" min="15" max="1800" step="1" value="300" />
-          </div>
-        </div>
-        <div class="cinema-duration-row">
-          <div class="field-group">
-            <label class="field-label" id="txt-stories-hard-min-label" for="stories-hard-min-sec">Hard Min Length (sec)</label>
-            <input type="number" id="stories-hard-min-sec" min="15" max="1800" step="1" value="60" />
-          </div>
-          <div class="field-group">
-            <label class="field-label" id="txt-stories-hard-max-label" for="stories-hard-max-sec">Hard Max Length (sec)</label>
-            <input type="number" id="stories-hard-max-sec" min="15" max="1800" step="1" value="390" />
-          </div>
-        </div>
-        <p class="hint" id="stories-length-hint">Shorter stories merge, longer ones split. Hard bounds force the extremes; the target range is what the merger aims for.</p>
-      </div>
-
-      <div class="divider"></div>
-
-      <div class="settings-section" id="cinema-length-section">
-        <div class="section-title" id="txt-cinema-title">Cinema Mode</div>
-        <p class="hint" id="cinema-settings-hint" style="margin-top:0">These options apply when the Generator is switched to Cinema mode.</p>
-        <div id="cinema-scene-count-field" class="field-group">
-          <label class="field-label" id="txt-cinema-scenes-label" for="cinema-scene-count">Number of Scenes</label>
-          <div class="cinema-scenes-row">
-            <input type="range" id="cinema-scene-count" min="5" max="20" step="1" value="10" />
-            <span class="cinema-scenes-value" id="cinema-scene-count-value">10</span>
-          </div>
-        </div>
-        <div class="field-group">
-          <label class="field-label" id="txt-cinema-fill-label" for="cinema-fill-mode">Vertical Frame</label>
-          <select id="cinema-fill-mode" class="strict-select">
-            <option value="crop">Center Crop</option>
-            <option value="blur">Blurred Background</option>
-          </select>
-        </div>
-        <label class="toggle-label" style="margin-top:4px">
-          <input type="checkbox" id="cinema-bg-toggle" />
-          <span id="txt-cinema-bg-enabled">ADHD clip in parallel</span>
-        </label>
-        <div id="cinema-bg-fields" style="opacity:0.4;pointer-events:none">
-          <p class="hint" id="cinema-bg-layout-hint" style="margin-top:8px">The movie excerpt and the ADHD clip play in parallel, each in its own rectangle. Drag and stretch both rectangles in the live preview below.</p>
-          <div class="cinema-duration-row">
-            <div class="field-group">
-              <label class="field-label" id="txt-cinema-bg-canvas-fill" for="cinema-bg-canvas-fill">Empty Space Fill</label>
-              <select id="cinema-bg-canvas-fill" class="strict-select">
-                <option value="black">Black</option>
-                <option value="blurMovie">Blurred movie frame</option>
-                <option value="blurBg">Blurred ADHD frame</option>
+              <label class="field-label" id="txt-interface-lang-label" for="app-language">Interface Language</label>
+              <select id="app-language">
+                <option value="en" selected>English</option>
+                <option value="ru">Русский</option>
               </select>
             </div>
             <div class="field-group">
-              <label class="field-label" id="txt-cinema-bg-layer-order" for="cinema-bg-layer-order">On Top</label>
-              <select id="cinema-bg-layer-order" class="strict-select">
-                <option value="movieTop">Movie over ADHD</option>
-                <option value="bgTop">ADHD over movie</option>
+              <label class="field-label" id="txt-theme-label" for="app-theme">Color Theme</label>
+              <select id="app-theme" class="strict-select">
+                <optgroup id="app-theme-current-group" label="Current palettes">
+                  <option value="dark" selected>Graphite</option>
+                  <option value="light">Paper</option>
+                  <option value="copper">Copper Night</option>
+                  <option value="clay">Terracotta</option>
+                  <option value="forest">Forest Linen</option>
+                  <option value="wine">Wine Blush</option>
+                  <option value="violet">Violet Ink</option>
+                  <option value="coral">Coral Reef</option>
+                  <option value="midnight">Night Slate</option>
+                  <option value="rose">Raspberry Silk</option>
+                  <option value="lime">Carbon Lime</option>
+                  <option value="signal">Signal Steel</option>
+                  <option value="apricot">Peach Amethyst</option>
+                </optgroup>
+                <optgroup id="app-theme-classic-group" label="Classic palettes">
+                  <option value="milk">Vanilla</option>
+                  <option value="electric">Electric Lime</option>
+                  <option value="sunset">Sunset Pop</option>
+                  <option value="lagoon">Lagoon</option>
+                  <option value="berry">Berry Punch</option>
+                </optgroup>
               </select>
             </div>
           </div>
-          <div class="cinema-duration-row">
-            <div class="field-group">
-              <label class="field-label" id="txt-cinema-clip-width" for="cinema-clip-width">Movie Width (px)</label>
-              <input type="number" id="cinema-clip-width" min="20" max="2160" step="10" value="1080" />
-            </div>
-            <div class="field-group">
-              <label class="field-label" id="txt-cinema-clip-height" for="cinema-clip-height">Movie Height (px)</label>
-              <input type="number" id="cinema-clip-height" min="20" max="3840" step="10" value="960" />
-            </div>
-          </div>
-          <div class="cinema-duration-row">
-            <div class="field-group">
-              <label class="field-label" id="txt-cinema-bg-width" for="cinema-bg-width">ADHD Width (px)</label>
-              <input type="number" id="cinema-bg-width" min="20" max="2160" step="10" value="1080" />
-            </div>
-            <div class="field-group">
-              <label class="field-label" id="txt-cinema-bg-height" for="cinema-bg-height">ADHD Height (px)</label>
-              <input type="number" id="cinema-bg-height" min="20" max="3840" step="10" value="960" />
-            </div>
-          </div>
-          <button type="button" class="btn btn-secondary" id="btn-reset-cinema-bg-layout">Reset Layout</button>
-        </div>
-        <div class="cinema-duration-row">
-          <div class="field-group">
-            <label class="field-label" id="txt-cinema-min-label" for="cinema-min-sec">Min Length (sec)</label>
-            <input type="number" id="cinema-min-sec" min="5" max="300" step="1" value="20" />
-          </div>
-          <div class="field-group">
-            <label class="field-label" id="txt-cinema-target-label" for="cinema-target-sec">Target Length (sec)</label>
-            <input type="number" id="cinema-target-sec" min="10" max="300" step="1" value="45" />
-          </div>
-          <div class="field-group" id="cinema-max-field">
-            <label class="field-label" id="txt-cinema-max-label" for="cinema-max-sec">Max Length (sec)</label>
-            <input type="number" id="cinema-max-sec" min="15" max="600" step="1" value="90" />
-          </div>
-        </div>
-        <label class="toggle-label" style="margin-top:4px">
-          <input type="checkbox" id="cinema-max-enabled" checked />
-          <span id="txt-cinema-max-enabled-label">Limit max scene length</span>
-        </label>
-        <label class="toggle-label" style="margin-top:4px">
-          <input type="checkbox" id="cinema-review-enabled" checked />
-          <span id="txt-cinema-review-enabled-label">Review scenes before render</span>
-        </label>
-        <p class="hint" id="cinema-length-hint">Length values guide the AI when it picks scenes; strong scenes are never cut or dropped because of their length.</p>
-      </div>
+        </section>
+        <section class="settings-page" id="settings-providers" data-settings-page="providers" hidden>
+          <div class="settings-section">
+            <div class="section-title" id="txt-custom-models-title">Custom AI Models</div>
+            <p class="hint" id="custom-models-hint" style="margin-top:0">A provider holds the shared Base URL and API key — add several models to one provider to reuse the same credentials. Build fallback chains so generation automatically switches to the next model when one hits limits.</p>
 
-      <div class="divider"></div>
-
-      <div class="settings-section">
-        <div class="section-title" style="justify-content:space-between">
-          <span id="txt-subtitles-title">Transcript &amp; Subtitles</span>
-          <label class="toggle-label"><input type="checkbox" id="subtitles-toggle" /> <span id="txt-enable-subtitles">Enable</span></label>
-        </div>
-        <div id="subtitle-fields" style="opacity:0.4;pointer-events:none">
-          <p class="subsection-title">1. Распознавание</p>
-          <div class="proxy-grid">
-            <div class="field-group">
-              <label class="field-label" id="txt-sub-model" for="subtitle-model">Model Quality</label>
-              <select id="subtitle-model" class="strict-select" disabled>
-                <option value="" selected>Set in Custom AI Models → Transcription chain</option>
-              </select>
-            </div>
-            <div class="field-group">
-              <label class="field-label" id="txt-sub-language" for="subtitle-language">Language</label>
-              <select id="subtitle-language" class="strict-select">
-                <option value="ru" selected>Русский</option>
-                <option value="en">English</option>
-                <option value="uk">Українська</option>
-                <option value="de">Deutsch</option>
-                <option value="es">Español</option>
-                <option value="fr">Français</option>
-              </select>
-            </div>
-          </div>
-
-          <p class="subsection-title">2. Внешний вид</p>
-          <div class="proxy-grid">
-            <div class="field-group">
-              <label class="field-label" id="txt-sub-style" for="subtitle-style">Style Preset</label>
-              <select id="subtitle-style" class="strict-select">
-                <option value="Classic">Classic (white + shadow)</option>
-                <option value="Minimal">Minimal (clean)</option>
-                <option value="Highlight">Highlight (yellow)</option>
-                <option value="TikTokBold">TikTok Bold (thick stroke)</option>
-                <option value="HeavyShadow">Heavy Shadow (extra dark)</option>
-                <option value="SoftBox">Soft Box (cinematic plate)</option>
-              </select>
-            </div>
-            <div class="field-group">
-              <label class="field-label" id="txt-sub-case" for="subtitle-case">Case</label>
-              <select id="subtitle-case" class="strict-select">
-                <option value="sentence" selected>Sentence Case</option>
-                <option value="uppercase">UPPERCASE</option>
-                <option value="lowercase">lowercase</option>
-              </select>
-            </div>
-            <div class="field-group">
-              <label class="field-label" id="txt-sub-font-family" for="subtitle-font-family">Font Family</label>
-              <select id="subtitle-font-family">
-                <option value="Inter" selected>Inter</option>
-                <option value="JetBrains Mono">JetBrains Mono</option>
-                <option value="Montserrat">Montserrat</option>
-                <option value="Oswald">Oswald</option>
-              </select>
-            </div>
-            <div class="field-group">
-              <label class="field-label" id="txt-sub-font">Font Size</label>
-              <input type="number" id="subtitle-font-size" min="12" max="72" value="20" />
-            </div>
-            <div class="field-group" id="subtitle-margin-group">
-              <label class="field-label" id="txt-sub-margin">Vertical Margin</label>
-              <input type="number" id="subtitle-margin-v" min="10" max="900" value="40" />
-            </div>
-            <div class="field-group" style="grid-column: 1 / -1; margin-top: 4px;">
-              <label class="toggle-label"><input type="checkbox" id="subtitle-custom-pos" /> <span id="txt-sub-custom-pos">Custom position (drag in preview)</span></label>
-              <p class="hint" id="txt-sub-custom-pos-hint" style="margin-top:6px;">Drag the text in the live preview; the corner handle scales it proportionally (both axes together). While enabled, Position and Vertical Margin above are ignored.</p>
-            </div>
-          </div>
-
-          <p class="subsection-title">3. Макет</p>
-          <div class="proxy-grid">
-            <div class="field-group" id="subtitle-position-group">
-              <label class="field-label" id="txt-sub-position" for="subtitle-position">Position</label>
-              <select id="subtitle-position" class="strict-select">
-                <option value="bottom" selected>Bottom</option>
-                <option value="middle">Middle</option>
-                <option value="top">Top</option>
-              </select>
-            </div>
-            <div class="field-group">
-              <label class="field-label" id="txt-sub-words">Words Per Subtitle</label>
-              <input type="number" id="subtitle-words-per-line" min="1" max="8" value="3" />
-            </div>
-            <div class="field-group">
-              <label class="field-label" id="txt-sub-maxms">Max Line Duration (ms)</label>
-              <input type="number" id="subtitle-max-line-ms" min="300" max="3000" step="100" value="1200" />
-            </div>
-            <div class="field-group" style="grid-column: span 3; margin-top: 8px;">
-               <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                 <label class="field-label" id="txt-sub-offset" style="margin-bottom:0;">Subtitle Offset (ms)</label>
-                 <span id="subtitle-offset-value" style="font-size:12px; font-weight:bold; color:var(--accent, #ffc600);">0 ms</span>
-               </div>
-               <input type="range" id="subtitle-offset" class="app-slider" min="-1000" max="1000" step="50" value="0" style="width:100%;" />
-               <p class="hint" id="txt-sub-offset-hint" style="margin-top:4px; font-size:10px;">Positive values make subtitles appear earlier (fixes lag), negative values make them appear later.</p>
-             </div>
-          </div>
-
-          <p class="subsection-title">4. Караоке</p>
-          <div class="proxy-grid">
-            <div class="field-group karaoke-row">
-              <div class="karaoke-right" style="display:flex; align-items:center;">
-                <label class="toggle-label" style="margin-left:auto;"><input type="checkbox" id="subtitle-karaoke" /> <span id="txt-sub-karaoke-word">Word highlight</span></label>
+            <p class="subsection-title collapsible-title" id="title-providers" title="Collapse / expand">
+              <span class="chevron">▾</span>1. <span id="txt-prov-title">Providers</span><span class="list-count" id="count-providers"></span>
+            </p>
+            <div class="collapsible-body" id="body-providers">
+              <div class="custom-model-form">
+                <div class="field-group">
+                  <label class="field-label" id="txt-cp-name" for="cp-name">Name (optional)</label>
+                  <input type="text" id="cp-name" placeholder="Groq" />
+                </div>
+                <div class="field-group">
+                  <label class="field-label" id="txt-cp-url" for="cp-url">Base URL</label>
+                  <input type="text" id="cp-url" placeholder="https://api.groq.com/openai/v1" />
+                </div>
+                <div class="field-group">
+                  <label class="field-label" id="txt-cp-key" for="cp-key">API Key</label>
+                  <input type="password" id="cp-key" placeholder="gsk_…" />
+                </div>
+                <button class="btn btn-primary" id="btn-add-provider" disabled>Add Provider</button>
               </div>
-              <div class="karaoke-left" style="flex:1; display:flex; flex-direction:column;">
-                <label class="field-label" id="txt-sub-karaoke">Karaoke Mode</label>
-                <div class="karaoke-modes" id="subtitle-karaoke-modes">
-                  <label class="toggle-label"><input type="checkbox" id="karaoke-mode-highlight" checked /> Highlight</label>
-                  <label class="toggle-label"><input type="checkbox" id="karaoke-mode-box" /> Red Box</label>
-                  <label class="toggle-label"><input type="checkbox" id="karaoke-mode-caps" /> Caps word</label>
-                </div>
-              </div>
+              <div class="key-list" id="provider-list"></div>
             </div>
-          </div>
-          <div class="subtitle-preview-card">
-            <div class="subtitle-preview-head">
-              <span id="txt-live-preview-title">Live Preview</span>
-              <span class="preview-drag-hint" id="preview-drag-hint" style="display:none">banner: drag to move · corner to resize</span>
-              <span class="preview-drag-hint" id="preview-drag-hint-cinema" style="display:none">movie &amp; ADHD: drag to move · handles to resize</span>
-            </div>
-            <div class="subtitle-preview-stage" id="subtitle-preview-stage">
-              <div class="subtitle-preview-frame" id="subtitle-preview-frame">
-                <div class="subtitle-preview-overlay" id="subtitle-preview-overlay">
-                  <span id="subtitle-preview-text">Это предпросмотр субтитров</span>
-                  <div class="subtitle-preview-handle" id="subtitle-preview-handle" title="Scale text"></div>
-                </div>
-                <div class="cinema-preview-rect cinema-preview-bg" id="cinema-bg-preview-item" style="display:none">
-                  <span class="cinema-preview-caption" id="cinema-bg-preview-caption">ADHD</span>
-                  <div class="banner-handle" data-axis="e" title="Stretch width"></div>
-                  <div class="banner-handle" data-axis="s" title="Stretch height"></div>
-                  <div class="banner-handle" data-axis="se" title="Resize"></div>
-                </div>
-                <div class="cinema-preview-rect cinema-preview-clip" id="cinema-clip-preview-item" style="display:none">
-                  <span class="cinema-preview-caption" id="cinema-clip-preview-caption">Movie</span>
-                  <div class="banner-handle" data-axis="e" title="Stretch width"></div>
-                  <div class="banner-handle" data-axis="s" title="Stretch height"></div>
-                  <div class="banner-handle" data-axis="se" title="Resize"></div>
-                </div>
-                <div class="banner-preview-item" id="banner-preview-item" style="display:none">
-                  <div class="banner-preview-media" id="banner-preview-media"></div>
-                  <div class="banner-handle" data-axis="e" title="Stretch width"></div>
-                  <div class="banner-handle" data-axis="s" title="Stretch height"></div>
-                  <div class="banner-handle" data-axis="se" title="Scale proportionally"></div>
-                </div>
-              </div>
-            </div>
-          </div>
-          <p class="hint" id="txt-sub-hint" style="margin-top:8px">The transcript is generated once with the selected transcription model and then reused for subtitles and story analysis.</p>
-        </div>
-      </div>
 
-      <div class="divider"></div>
-
-      <div class="settings-section">
-        <div class="section-title" style="justify-content:space-between">
-          <span id="txt-banner-title">Ad Banner</span>
-          <label class="toggle-label"><input type="checkbox" id="banner-toggle" /> <span id="txt-enable-banner">Enable</span></label>
-        </div>
-        <div id="banner-fields" style="opacity:0.4;pointer-events:none">
-          <div class="file-picker" id="pick-banner">
-            <div>
-              <span class="label" id="banner-label">Click to select a banner image or short video…</span>
-            </div>
-          </div>
-          <div class="banner-controls-row">
-            <div class="field-group banner-size-group">
-              <label class="field-label" id="txt-banner-width" for="banner-width">Width (px)</label>
-              <input type="number" id="banner-width" min="20" max="2160" step="10" value="300" />
-            </div>
-            <div class="field-group banner-size-group">
-              <label class="field-label" id="txt-banner-height" for="banner-height">Height (px)</label>
-              <input type="number" id="banner-height" min="20" max="3840" step="10" value="150" />
-            </div>
-            <button class="btn btn-secondary" id="btn-reset-banner" disabled>Reset</button>
-            <button class="btn btn-danger" id="btn-remove-banner" disabled>Remove Banner</button>
-          </div>
-          <label class="toggle-label"><input type="checkbox" id="banner-chroma-key" /> <span id="txt-banner-chroma-key">Auto chroma key: green background</span></label>
-          <p class="hint" id="txt-banner-chroma-hint">Removes green automatically when enabled, including green details inside the banner.</p>
-          <div class="banner-opacity-row">
-            <div class="field-group banner-opacity-group">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <label class="field-label" id="txt-banner-opacity" for="banner-opacity" style="margin-bottom:0;">Visibility</label>
-                <span id="banner-opacity-value" style="font-size:12px; font-weight:bold; color:var(--accent, #ffc600);">100%</span>
+            <p class="subsection-title collapsible-title" id="title-models" title="Collapse / expand">
+              <span class="chevron">▾</span>2. <span id="txt-models-title">Models</span><span class="list-count" id="count-models"></span>
+            </p>
+            <div class="collapsible-body" id="body-models">
+              <div class="custom-model-form">
+                <div class="field-group">
+                  <label class="field-label" id="txt-cm-provider" for="cm-provider">Provider</label>
+                  <select id="cm-provider" class="strict-select"></select>
+                </div>
+                <div class="field-group">
+                  <label class="field-label" id="txt-cm-model" for="cm-model">Model ID</label>
+                  <input type="text" id="cm-model" placeholder="whisper-large-v3" />
+                </div>
+                <div class="field-group">
+                  <label class="field-label" id="txt-cm-name" for="cm-name">Display name (optional)</label>
+                  <input type="text" id="cm-name" placeholder="Whisper Large v3" />
+                </div>
+                <button class="btn btn-primary" id="btn-add-model" disabled>Add Model</button>
               </div>
-              <input type="range" id="banner-opacity" class="app-slider" min="0" max="100" step="5" value="100" style="width:100%;" />
+              <div class="key-list" id="custom-model-list"></div>
+            </div>
+
+            <p class="subsection-title collapsible-title" id="title-chains" title="Collapse / expand">
+              <span class="chevron">▾</span>3. <span id="txt-chains-title">Fallback chains</span>
+            </p>
+            <div class="collapsible-body" id="body-chains">
+              <div class="chain-block">
+                <label class="field-label" id="txt-chain-tc" for="chain-tc-select">Transcription chain</label>
+                <div class="input-row">
+                  <select id="chain-tc-select" class="strict-select"></select>
+                  <button class="btn btn-secondary" id="btn-chain-tc-add" disabled>Add</button>
+                </div>
+                <div class="key-list chain-list" id="chain-tc-list"></div>
+              </div>
+              <div class="chain-block" style="margin-top:16px;">
+                <label class="field-label" id="txt-chain-ac" for="chain-ac-select">Analysis chain</label>
+                <div class="input-row">
+                  <select id="chain-ac-select" class="strict-select"></select>
+                  <button class="btn btn-secondary" id="btn-chain-ac-add" disabled>Add</button>
+                </div>
+                <div class="key-list chain-list" id="chain-ac-list"></div>
+              </div>
+              <p class="hint" id="chains-hint" style="margin-top:10px;">Models are tried in order: when one hits rate limits or fails, the next one takes over automatically.</p>
             </div>
           </div>
-          <div class="banner-interstitial-block">
-            <div class="proxy-grid">
+        </section>
+        <section class="settings-page" id="settings-proxy" data-settings-page="proxy" hidden>
+          <div class="settings-section">
+            <div class="section-title" style="justify-content:space-between">
+              <span id="txt-proxy-title">Proxy Configuration</span>
+              <label class="toggle-label"><input type="checkbox" id="proxy-toggle" /> <span id="txt-enable-proxy">Enable</span></label>
+            </div>
+            <div class="proxy-grid" id="proxy-fields" style="opacity:0.4;pointer-events:none">
               <div class="field-group">
-                <label class="field-label" id="txt-banner-mode" for="banner-mode">Show Mode</label>
-                <select id="banner-mode" class="strict-select">
-                  <option value="overlay" selected>Always visible (overlay)</option>
-                  <option value="interstitial">Pause video &amp; play banner with sound</option>
+                <label class="field-label" id="txt-proxy-type" for="proxy-type">Type</label>
+                <select id="proxy-type">
+                  <option value="http">HTTP</option>
+                  <option value="https">HTTPS</option>
+                  <option value="socks5">SOCKS5</option>
                 </select>
               </div>
               <div class="field-group">
-                <label class="field-label" id="txt-banner-interval" for="banner-interval-sec">Pause every (sec)</label>
-                <input type="number" id="banner-interval-sec" min="5" max="3600" step="5" value="60" />
+                <label class="field-label" id="txt-proxy-host">Host</label>
+                <input type="text" id="proxy-host" placeholder="proxy.example.com" />
+              </div>
+              <div class="field-group">
+                <label class="field-label" id="txt-proxy-port">Port</label>
+                <input type="text" id="proxy-port" placeholder="8080" />
+              </div>
+              <div class="field-group">
+                <label class="field-label" id="txt-proxy-user">Username (optional)</label>
+                <input type="text" id="proxy-user" placeholder="user" />
+              </div>
+              <div class="field-group">
+                <label class="field-label" id="txt-proxy-pass">Password (optional)</label>
+                <input type="password" id="proxy-pass" placeholder="••••••••" />
               </div>
             </div>
-            <p class="hint" id="txt-banner-interstitial-hint" style="margin-top:8px;">Pause mode (video banners only): every N seconds the clip pauses while the banner video plays once with its own sound — the pause lasts exactly as long as the banner video. Then the clip resumes where it stopped. Requires an interval shorter than the clip.</p>
           </div>
-          <p class="hint" id="txt-banner-hint">The banner is overlaid on every clip for its full duration. Video banners loop automatically.</p>
-        </div>
-      </div>
-
-      <div class="divider"></div>
-
-      <div class="settings-section">
-        <div class="section-title" id="txt-stats-title">Statistics</div>
-        <div class="stats-grid">
-          <div class="stat-card">
-            <div class="stat-value" id="stat-total">0</div>
-            <div class="stat-label" id="txt-stat-total">Total Videos</div>
+        </section>
+        <section class="settings-page" id="settings-generation" data-settings-page="generation" hidden>
+          <div class="settings-section">
+            <div class="section-title" id="txt-mode-title">Generation Mode</div>
+            <div class="mode-switch mode-switch-settings" id="mode-switch">
+              <button type="button" class="mode-btn active" id="mode-stories" data-mode="stories">Stories</button>
+              <button type="button" class="mode-btn" id="mode-cinema" data-mode="cinema">Cinema</button>
+            </div>
+            <p class="mode-hint" id="txt-mode-hint">Find complete stories in a long recording and render vertical clips with backgrounds.</p>
           </div>
-          <div class="stat-card">
-            <div class="stat-value" id="stat-time">0m</div>
-            <div class="stat-label" id="txt-stat-time">Total Render Time</div>
+          <div class="settings-section">
+            <div class="section-title" id="txt-presets-title">Presets</div>
+            <div class="preset-grid">
+              <div class="field-group">
+                <label class="field-label" id="txt-preset-select-label" for="preset-select">Active Preset</label>
+                <select id="preset-select">
+                  <option value="">No preset selected</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <label class="field-label" id="txt-preset-name-label">New Preset Name</label>
+                <div class="input-row">
+                  <input type="text" id="preset-name-input" placeholder="Preset name" />
+                  <button class="btn btn-primary" id="btn-create-preset" disabled>Create</button>
+                </div>
+              </div>
+            </div>
+            <div class="preset-actions">
+              <button class="btn btn-secondary" id="btn-save-preset" disabled>Save Current</button>
+              <button class="btn btn-danger" id="btn-delete-preset" disabled>Delete Preset</button>
+            </div>
+            <p class="hint" id="presets-hint">Create presets to save AI models, proxy, subtitle settings, language, and selected folders/files.</p>
           </div>
-          <div class="stat-card">
-            <div class="stat-value" id="stat-avg">0s</div>
-            <div class="stat-label" id="txt-stat-avg">Avg Per Video</div>
+          <div class="settings-section" id="stories-length-section">
+            <div class="section-title" id="txt-stories-title">Stories Mode</div>
+            <p class="hint" id="stories-settings-hint" style="margin-top:0">These options apply when the Generator is switched to Stories mode.</p>
+            <div class="cinema-duration-row">
+              <div class="field-group">
+                <label class="field-label" id="txt-stories-target-min-label" for="stories-target-min-sec">Target Min Length (sec)</label>
+                <input type="number" id="stories-target-min-sec" min="15" max="1800" step="1" value="90" />
+              </div>
+              <div class="field-group">
+                <label class="field-label" id="txt-stories-target-max-label" for="stories-target-max-sec">Target Max Length (sec)</label>
+                <input type="number" id="stories-target-max-sec" min="15" max="1800" step="1" value="300" />
+              </div>
+            </div>
+            <div class="cinema-duration-row">
+              <div class="field-group">
+                <label class="field-label" id="txt-stories-hard-min-label" for="stories-hard-min-sec">Hard Min Length (sec)</label>
+                <input type="number" id="stories-hard-min-sec" min="15" max="1800" step="1" value="60" />
+              </div>
+              <div class="field-group">
+                <label class="field-label" id="txt-stories-hard-max-label" for="stories-hard-max-sec">Hard Max Length (sec)</label>
+                <input type="number" id="stories-hard-max-sec" min="15" max="1800" step="1" value="390" />
+              </div>
+            </div>
+            <p class="hint" id="stories-length-hint">Shorter stories merge, longer ones split. Hard bounds force the extremes; the target range is what the merger aims for.</p>
           </div>
-          <div class="stat-card">
-            <div class="stat-value" id="stat-last">—</div>
-            <div class="stat-label" id="txt-stat-last">Last Run</div>
+          <div class="settings-section" id="cinema-length-section">
+            <div class="section-title" id="txt-cinema-title">Cinema Mode</div>
+            <p class="hint" id="cinema-settings-hint" style="margin-top:0">These options apply when the Generator is switched to Cinema mode.</p>
+            <div id="cinema-scene-count-field" class="field-group">
+              <label class="field-label" id="txt-cinema-scenes-label" for="cinema-scene-count">Number of Scenes</label>
+              <div class="cinema-scenes-row">
+                <input type="range" id="cinema-scene-count" min="5" max="20" step="1" value="10" />
+                <span class="cinema-scenes-value" id="cinema-scene-count-value">10</span>
+              </div>
+            </div>
+            <div class="cinema-duration-row">
+              <div class="field-group">
+                <label class="field-label" id="txt-cinema-min-label" for="cinema-min-sec">Min Length (sec)</label>
+                <input type="number" id="cinema-min-sec" min="5" max="300" step="1" value="20" />
+              </div>
+              <div class="field-group">
+                <label class="field-label" id="txt-cinema-target-label" for="cinema-target-sec">Target Length (sec)</label>
+                <input type="number" id="cinema-target-sec" min="10" max="300" step="1" value="45" />
+              </div>
+              <div class="field-group" id="cinema-max-field">
+                <label class="field-label" id="txt-cinema-max-label" for="cinema-max-sec">Max Length (sec)</label>
+                <input type="number" id="cinema-max-sec" min="15" max="600" step="1" value="90" />
+              </div>
+            </div>
+            <label class="toggle-label" style="margin-top:4px">
+              <input type="checkbox" id="cinema-max-enabled" checked />
+              <span id="txt-cinema-max-enabled-label">Limit max scene length</span>
+            </label>
+            <label class="toggle-label" style="margin-top:4px">
+              <input type="checkbox" id="cinema-review-enabled" checked />
+              <span id="txt-cinema-review-enabled-label">Review scenes before render</span>
+            </label>
+            <p class="hint" id="cinema-length-hint">Length values guide the AI when it picks scenes; strong scenes are never cut or dropped because of their length.</p>
           </div>
-        </div>
-        <button class="btn btn-secondary" id="btn-reset-stats" style="margin-top:16px;font-size:10px;padding:8px 14px;">Reset Statistics</button>
+        </section>
+        <section class="settings-page" id="settings-subtitles" data-settings-page="subtitles" hidden>
+          <div class="settings-section">
+            <div class="section-title" data-sat-ru="Распознавание речи">Transcription</div>
+            <div class="proxy-grid">
+              <div class="field-group">
+                <label class="field-label" id="txt-sub-model" for="subtitle-model">Model Quality</label>
+                <select id="subtitle-model" class="strict-select" disabled>
+                  <option value="" selected>Set in Custom AI Models → Transcription chain</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <label class="field-label" id="txt-sub-language" for="subtitle-language">Language</label>
+                <select id="subtitle-language" class="strict-select">
+                  <option value="ru" selected>Русский</option>
+                  <option value="en">English</option>
+                  <option value="uk">Українська</option>
+                  <option value="de">Deutsch</option>
+                  <option value="es">Español</option>
+                  <option value="fr">Français</option>
+                </select>
+              </div>
+            </div>
+            <p class="hint" id="txt-sub-hint" style="margin-top:8px">The transcript is generated once with the selected transcription model and then reused for subtitles and story analysis.</p>
+          </div>
+          <div class="settings-section">
+            <div class="section-title" style="justify-content:space-between">
+              <span id="txt-subtitles-title">Subtitles</span>
+              <label class="toggle-label">
+                <input type="checkbox" id="subtitles-toggle-settings" />
+                <span data-sat-ru="Включить">Enable</span>
+              </label>
+            </div>
+            <div id="subtitle-format-fields" style="opacity:0.4;pointer-events:none">
+              <div class="proxy-grid">
+                <div class="field-group">
+                  <label class="field-label" id="txt-sub-style" for="subtitle-style">Style Preset</label>
+                  <select id="subtitle-style" class="strict-select">
+                    <option value="Classic">Classic (white + shadow)</option>
+                    <option value="Minimal">Minimal (clean)</option>
+                    <option value="Highlight">Highlight (yellow)</option>
+                    <option value="TikTokBold">TikTok Bold (thick stroke)</option>
+                    <option value="HeavyShadow">Heavy Shadow (extra dark)</option>
+                    <option value="SoftBox">Soft Box (cinematic plate)</option>
+                  </select>
+                </div>
+                <div class="field-group">
+                  <label class="field-label" id="txt-sub-case" for="subtitle-case">Case</label>
+                  <select id="subtitle-case" class="strict-select">
+                    <option value="sentence" selected>Sentence Case</option>
+                    <option value="uppercase">UPPERCASE</option>
+                    <option value="lowercase">lowercase</option>
+                  </select>
+                </div>
+                <div class="field-group">
+                  <label class="field-label" id="txt-sub-font-family" for="subtitle-font-family">Font Family</label>
+                  <select id="subtitle-font-family">
+                    <option value="Inter" selected>Inter</option>
+                    <option value="JetBrains Mono">JetBrains Mono</option>
+                    <option value="Montserrat">Montserrat</option>
+                    <option value="Oswald">Oswald</option>
+                  </select>
+                </div>
+                <div class="field-group">
+                  <label class="field-label" id="txt-sub-words">Words Per Subtitle</label>
+                  <input type="number" id="subtitle-words-per-line" min="1" max="8" value="3" />
+                </div>
+                <div class="field-group">
+                  <label class="field-label" id="txt-sub-maxms">Max Line Duration (ms)</label>
+                  <input type="number" id="subtitle-max-line-ms" min="300" max="3000" step="100" value="1200" />
+                </div>
+                <div class="field-group" style="grid-column: 1 / -1; margin-top: 8px;">
+                   <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+                     <label class="field-label" id="txt-sub-offset" style="margin-bottom:0;">Subtitle Offset (ms)</label>
+                     <span id="subtitle-offset-value" style="font-size:12px; font-weight:bold; color:var(--accent, #ffc600);">0 ms</span>
+                   </div>
+                   <input type="range" id="subtitle-offset" class="app-slider" min="-1000" max="1000" step="50" value="0" style="width:100%;" />
+                   <p class="hint" id="txt-sub-offset-hint" style="margin-top:4px; font-size:10px;">Positive values make subtitles appear earlier (fixes lag), negative values make them appear later.</p>
+                 </div>
+              </div>
+              <div class="proxy-grid">
+                <div class="field-group karaoke-row">
+                  <div class="karaoke-right" style="display:flex; align-items:center;">
+                    <label class="toggle-label" style="margin-left:auto;"><input type="checkbox" id="subtitle-karaoke" /> <span id="txt-sub-karaoke-word">Word highlight</span></label>
+                  </div>
+                  <div class="karaoke-left" style="flex:1; display:flex; flex-direction:column;">
+                    <label class="field-label" id="txt-sub-karaoke">Karaoke Mode</label>
+                    <div class="karaoke-modes" id="subtitle-karaoke-modes">
+                      <label class="toggle-label"><input type="checkbox" id="karaoke-mode-highlight" checked /> Highlight</label>
+                      <label class="toggle-label"><input type="checkbox" id="karaoke-mode-box" /> Red Box</label>
+                      <label class="toggle-label"><input type="checkbox" id="karaoke-mode-caps" /> Caps word</label>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <button type="button" class="btn" data-open-settings="scene" data-open-tool="subtitles" data-sat-ru="Разместить субтитры">Place subtitles</button>
+          </div>
+        </section>
+        <section class="settings-page" id="tab-satisfying" data-settings-page="satisfying" hidden>
+          <div class="settings-section">
+            <div class="section-title" data-sat-ru="Цепочка залипалок">Satisfying loop chain</div>
+            <label class="field-group">
+              <span class="field-label" data-sat-ru="Начало следующего ролика">Next clip starts</span>
+              <select id="satisfying-batch">
+                <option value="restart" data-sat-ru="С начала цепочки">At the first effect</option>
+                <option value="next" data-sat-ru="Со следующей залипалки">At the next effect</option>
+              </select>
+            </label>
+          </div>
+          <div class="satisfying-studio">
+            <div class="satisfying-editor">
+              <div class="satisfying-screen">
+                <canvas id="satisfying-editor-canvas" width="640" height="568"></canvas>
+                <div class="satisfying-playback">
+                  <button type="button" class="btn" id="satisfying-play" data-sat-ru="Пауза">Pause</button>
+                  <button type="button" class="btn" id="satisfying-replay" data-sat-ru="Сначала">Replay</button>
+                  <output id="satisfying-duration" for="satisfying-editor-seek"></output>
+                  <input id="satisfying-editor-seek" type="range" min="0" max="0" step="1" value="0" aria-label="Seek animation preview" />
+                </div>
+              </div>
+              <div class="satisfying-controls">
+                <div class="satisfying-effect-fields">
+                  <label class="field-group">
+                    <span class="field-label" data-sat-ru="Эффект">Effect</span>
+                    <select id="satisfying-type"></select>
+                  </label>
+                  <label class="field-group satisfying-name-field">
+                    <span class="field-label" data-sat-ru="Название">Name</span>
+                    <input type="text" id="satisfying-name" maxlength="60" />
+                  </label>
+                </div>
+                <div class="satisfying-setting-tabs" role="group">
+                  <button type="button" class="btn" id="satisfying-motion-tab" aria-pressed="true" data-sat-ru="Движение">Motion</button>
+                  <button type="button" class="btn" id="satisfying-appearance-tab" aria-pressed="false" data-sat-ru="Оформление">Appearance</button>
+                </div>
+                <div class="satisfying-values" id="satisfying-motion">
+                  <div class="satisfying-value">
+                    <label for="satisfying-count" id="satisfying-count-label" data-sat-ru="Количество">Count</label>
+                    <input type="range" id="satisfying-count-range" aria-labelledby="satisfying-count-label" />
+                    <input type="number" id="satisfying-count" min="1" max="48" step="1" inputmode="numeric" />
+                  </div>
+                  <div class="satisfying-value">
+                    <label for="satisfying-speed" id="satisfying-speed-label" data-sat-ru="Темп сцены, ×">Scene speed, ×</label>
+                    <input type="range" id="satisfying-speed-range" aria-labelledby="satisfying-speed-label" />
+                    <input type="number" id="satisfying-speed" min="0.5" max="4" step="0.01" inputmode="decimal" />
+                  </div>
+                  <div class="satisfying-value" id="satisfying-gap-field">
+                    <label for="satisfying-gap" id="satisfying-gap-label" data-sat-ru="Зазор, °">Gap, °</label>
+                    <input type="range" id="satisfying-gap-range" aria-labelledby="satisfying-gap-label" />
+                    <input type="number" id="satisfying-gap" min="16" max="150" step="1" inputmode="numeric" />
+                  </div>
+                  <div id="satisfying-ring-switches" class="satisfying-ring-switches">
+                    <label class="toggle-label satisfying-check">
+                      <input type="checkbox" id="satisfying-showCounter" />
+                      <span data-sat-ru="Счётчик колец">Ring count</span>
+                    </label>
+                    <label class="toggle-label satisfying-check">
+                      <input type="checkbox" id="satisfying-reverseOnBreak" />
+                      <span data-sat-ru="Разворот при разрушении">Reverse on break</span>
+                    </label>
+                  </div>
+                  <div class="satisfying-value" id="satisfying-ringRotation-field">
+                    <label for="satisfying-ringRotation" id="satisfying-ringRotation-label" data-sat-ru="Вращение колец, ×">Ring rotation, ×</label>
+                    <input type="range" id="satisfying-ringRotation-range" aria-labelledby="satisfying-ringRotation-label" />
+                    <input type="number" id="satisfying-ringRotation" min="0.25" max="4" step="0.01" inputmode="decimal" />
+                  </div>
+                  <div class="satisfying-value" id="satisfying-ringThickness-field">
+                    <label for="satisfying-ringThickness" id="satisfying-ringThickness-label" data-sat-ru="Толщина колец, ×">Ring thickness, ×</label>
+                    <input type="range" id="satisfying-ringThickness-range" aria-labelledby="satisfying-ringThickness-label" />
+                    <input type="number" id="satisfying-ringThickness" min="0.25" max="6" step="0.01" inputmode="decimal" />
+                  </div>
+                  <div class="satisfying-value" id="satisfying-ringSpacing-field">
+                    <label for="satisfying-ringSpacing" id="satisfying-ringSpacing-label" data-sat-ru="Расстояние, ×">Ring spacing, ×</label>
+                    <input type="range" id="satisfying-ringSpacing-range" aria-labelledby="satisfying-ringSpacing-label" />
+                    <input type="number" id="satisfying-ringSpacing" min="0.35" max="2" step="0.01" inputmode="decimal" />
+                  </div>
+                  <div class="satisfying-value" id="satisfying-seconds-field">
+                    <label for="satisfying-seconds" id="satisfying-seconds-label" data-sat-ru="Длительность, с">Duration, s</label>
+                    <input type="range" id="satisfying-seconds-range" aria-labelledby="satisfying-seconds-label" />
+                    <input type="number" id="satisfying-seconds" min="1" max="180" step="0.01" inputmode="decimal" />
+                  </div>
+                  <div class="satisfying-value" id="satisfying-acceleration-field">
+                    <label for="satisfying-acceleration" id="satisfying-acceleration-label" data-sat-ru="Разгон шара, %/с">Ball acceleration, %/s</label>
+                    <input type="range" id="satisfying-acceleration-range" aria-labelledby="satisfying-acceleration-label" />
+                    <input type="number" id="satisfying-acceleration" min="0" max="30" step="0.1" inputmode="decimal" />
+                  </div>
+                  <div class="satisfying-value">
+                    <label for="satisfying-bounceSpread" id="satisfying-bounceSpread-label" data-sat-ru="Разброс отскока, °">Bounce spread, °</label>
+                    <input type="range" id="satisfying-bounceSpread-range" aria-labelledby="satisfying-bounceSpread-label" />
+                    <input type="number" id="satisfying-bounceSpread" min="0" max="75" step="1" inputmode="numeric" />
+                  </div>
+                  <div class="satisfying-value" id="satisfying-ballGrowth-field">
+                    <label for="satisfying-ballGrowth" id="satisfying-ballGrowth-label" data-sat-ru="Рост шара, %/с">Ball growth, %/s</label>
+                    <input type="range" id="satisfying-ballGrowth-range" aria-labelledby="satisfying-ballGrowth-label" />
+                    <input type="number" id="satisfying-ballGrowth" min="0" max="30" step="0.1" inputmode="decimal" />
+                  </div>
+                  <div class="satisfying-value" id="satisfying-waveLimit-field" hidden>
+                    <label for="satisfying-waveLimit" id="satisfying-waveLimit-label" data-sat-ru="Лимит волны">Wave limit</label>
+                    <input type="range" id="satisfying-waveLimit-range" aria-labelledby="satisfying-waveLimit-label" />
+                    <input type="number" id="satisfying-waveLimit" min="1" max="192" step="1" inputmode="numeric" />
+                  </div>
+                  <div class="satisfying-value satisfying-choice" id="satisfying-mosaicCollision-field" hidden>
+                    <label for="satisfying-mosaicCollision" data-sat-ru="При ударе">On impact</label>
+                    <select id="satisfying-mosaicCollision">
+                      <option value="through" data-sat-ru="Лететь насквозь">Pass through</option>
+                      <option value="bounce" data-sat-ru="Отскакивать">Bounce off</option>
+                    </select>
+                  </div>
+                  <div class="satisfying-value" id="satisfying-launchAngle-field">
+                    <label for="satisfying-launchAngle" id="satisfying-launchAngle-label" data-sat-ru="Угол старта, °">Launch angle, °</label>
+                    <input type="range" id="satisfying-launchAngle-range" aria-labelledby="satisfying-launchAngle-label" />
+                    <input type="number" id="satisfying-launchAngle" min="0" max="359" step="1" inputmode="numeric" />
+                  </div>
+                  <div class="satisfying-value" id="satisfying-launchSpread-field" hidden>
+                    <label for="satisfying-launchSpread" id="satisfying-launchSpread-label" data-sat-ru="Разброс, %">Spread, %</label>
+                    <input type="range" id="satisfying-launchSpread-range" aria-labelledby="satisfying-launchSpread-label" />
+                    <input type="number" id="satisfying-launchSpread" min="0" max="100" step="1" inputmode="numeric" />
+                  </div>
+                  <div id="satisfying-multiplier-settings" hidden>
+                    <div class="satisfying-value">
+                      <label for="satisfying-levels" id="satisfying-levels-label" data-sat-ru="Уровни">Levels</label>
+                      <input type="range" id="satisfying-levels-range" aria-labelledby="satisfying-levels-label" />
+                      <input type="number" id="satisfying-levels" min="1" max="8" step="1" inputmode="numeric" />
+                    </div>
+                    <fieldset class="satisfying-multiplier-levels">
+                      <legend data-sat-ru="Множитель каждого уровня">Multiplier per level</legend>
+                      <div id="satisfying-level-values"></div>
+                    </fieldset>
+                    <label class="toggle-label satisfying-check">
+                      <input type="checkbox" id="satisfying-showTriangle" />
+                      <span data-sat-ru="Верхний треугольник">Top triangle</span>
+                    </label>
+                  </div>
+                  <div class="satisfying-motion-note">
+                    <span id="satisfying-angle-hint" class="hint" data-sat-ru="0° вправо, 90° вниз">0° right, 90° down</span>
+                    <button type="button" class="btn" id="satisfying-new-launch" data-sat-ru="Случайный старт">Randomize launch</button>
+                  </div>
+                </div>
+                <div class="satisfying-appearance" id="satisfying-appearance" hidden>
+                  <label class="field-group">
+                    <span class="field-label" data-sat-ru="Палитра">Palette</span>
+                    <select id="satisfying-palette"></select>
+                  </label>
+                  <div class="satisfying-colors">
+                    <label class="satisfying-color">
+                      <span data-sat-ru="Основной цвет">Base color</span>
+                      <input type="color" id="satisfying-startColor" />
+                    </label>
+                    <label class="satisfying-color">
+                      <span data-sat-ru="Второй цвет">Second color</span>
+                      <input type="color" id="satisfying-endColor" />
+                    </label>
+                    <label class="satisfying-color">
+                      <span data-sat-ru="Цвет шара">Ball color</span>
+                      <input type="color" id="satisfying-ballColor" />
+                    </label>
+                    <label class="satisfying-color">
+                      <span data-sat-ru="Фон">Background</span>
+                      <input type="color" id="satisfying-backgroundColor" />
+                    </label>
+                  </div>
+                  <label class="toggle-label satisfying-check">
+                    <input type="checkbox" id="satisfying-gradient" />
+                    <span data-sat-ru="Градиент между цветами">Gradient between colors</span>
+                  </label>
+                  <div class="satisfying-value" id="satisfying-trailLength-field">
+                    <label for="satisfying-trailLength" id="satisfying-trailLength-label" data-sat-ru="Длина следа, %">Trail length, %</label>
+                    <input type="range" id="satisfying-trailLength-range" aria-labelledby="satisfying-trailLength-label" />
+                    <input type="number" id="satisfying-trailLength" min="0" max="200" step="1" inputmode="numeric" />
+                  </div>
+                </div>
+                <div class="satisfying-actions">
+                  <button type="button" class="btn btn-primary" id="satisfying-add" data-sat-ru="Сохранить в библиотеку">Save to library</button>
+                  <button type="button" class="btn" id="satisfying-update" hidden data-sat-ru="Обновить">Update</button>
+                </div>
+              </div>
+            </div>
+            <div class="satisfying-collections">
+              <section>
+                <h2 class="section-title" data-sat-ru="Библиотека">Library</h2>
+                <div id="satisfying-library"></div>
+              </section>
+              <section>
+                <h2 class="section-title" id="satisfying-chains-title" data-sat-ru="Цепочки">Chains</h2>
+                <div class="satisfying-chain-controls">
+                  <select id="satisfying-chain-select" class="strict-select" aria-labelledby="satisfying-chains-title"></select>
+                  <button type="button" class="btn" id="satisfying-chain-new" data-sat-ru="Новая цепочка">New chain</button>
+                </div>
+                <div class="satisfying-chain-controls">
+                  <label class="field-group">
+                    <span class="field-label" data-sat-ru="Название цепочки">Chain name</span>
+                    <input type="text" id="satisfying-chain-name" maxlength="60" />
+                  </label>
+                  <button type="button" class="btn satisfying-command" id="satisfying-chain-delete">×</button>
+                </div>
+                <p class="satisfying-chain-duration">
+                  <span data-sat-ru="Общая длительность">Total duration</span>
+                  <output id="satisfying-chain-duration" aria-live="polite"></output>
+                </p>
+                <ol id="satisfying-chain"></ol>
+                <button type="button" class="btn" id="satisfying-go-layout" data-sat-ru="Открыть конструктор сцены">Open Scene Builder</button>
+              </section>
+            </div>
+          </div>
+        </section>
+        <section class="settings-page" id="tab-scene" data-settings-page="scene" data-tool="loops" hidden>
+          <div class="scene-toolbar">
+            <div class="scene-tools" role="group" aria-label="Scene layers" id="scene-tools">
+              <button type="button" class="btn" data-scene-tool="loops" aria-pressed="true" data-sat-ru="Залипалка">Satisfying loop</button>
+              <button type="button" class="btn" data-scene-tool="subtitles" aria-pressed="false" data-sat-ru="Субтитры">Subtitles</button>
+              <button type="button" class="btn" data-scene-tool="banner" aria-pressed="false" data-sat-ru="Рекламный баннер">Ad banner</button>
+              <button type="button" class="btn" data-scene-tool="cinema" aria-pressed="false" data-sat-ru="Кадр фильма" hidden>Movie frame</button>
+            </div>
+            <span id="scene-mode"></span>
+          </div>
+          <div class="scene-workspace">
+            <div class="scene-controls">
+              <div class="scene-panel" data-scene-panel="loops" id="satisfying-layout-settings">
+                <div class="section-title" data-sat-ru="Залипалка">Satisfying loop</div>
+                <label class="toggle-label">
+                  <input id="satisfying-enabled" type="checkbox" />
+                  <span data-sat-ru="Показывать цепочку в ролике">Use the chain in the clip</span>
+                </label>
+                <label class="field-group" id="satisfying-placement-field">
+                  <span class="field-label" data-sat-ru="Размещение">Placement</span>
+                  <select id="satisfying-placement" class="strict-select">
+                    <option value="overlay" data-sat-ru="Поверх ролика">Over the clip</option>
+                    <option value="split" data-sat-ru="Разделить экран">Split screen</option>
+                  </select>
+                </label>
+                <p class="hint" id="satisfying-layout-hint"></p>
+                <div class="scene-layer-actions">
+                  <button type="button" class="btn" id="satisfying-go-chain" data-sat-ru="Открыть цепочку">Open the chain</button>
+                  <button type="button" class="btn" id="satisfying-reset-frame" data-sat-ru="Сбросить размещение">Reset placement</button>
+                </div>
+                <output id="satisfying-frame-size" class="satisfying-frame-size"></output>
+              </div>
+              <div class="scene-panel" data-scene-panel="subtitles" hidden>
+                <div class="section-title" style="justify-content:space-between">
+                  <span data-sat-ru="Субтитры">Subtitles</span>
+                  <label class="toggle-label"><input type="checkbox" id="subtitles-toggle" /> <span id="txt-enable-subtitles">Enable</span></label>
+                </div>
+                <div id="subtitle-fields" style="opacity:0.4;pointer-events:none">
+                  <div class="proxy-grid">
+                    <div class="field-group">
+                      <label class="field-label" id="txt-sub-font">Font Size</label>
+                      <input type="number" id="subtitle-font-size" min="12" max="72" value="20" />
+                    </div>
+                    <div class="field-group" id="subtitle-margin-group">
+                      <label class="field-label" id="txt-sub-margin">Vertical Margin</label>
+                      <input type="number" id="subtitle-margin-v" min="10" max="900" value="40" />
+                    </div>
+                    <div class="field-group" style="grid-column: 1 / -1; margin-top: 4px;">
+                      <label class="toggle-label"><input type="checkbox" id="subtitle-custom-pos" /> <span id="txt-sub-custom-pos">Custom position (drag in preview)</span></label>
+                      <p class="hint" id="txt-sub-custom-pos-hint" style="margin-top:6px;">Drag the text in the live preview; the corner handle scales it proportionally (both axes together). While enabled, Position and Vertical Margin above are ignored.</p>
+                    </div>
+                    <div class="field-group" id="subtitle-position-group">
+                      <label class="field-label" id="txt-sub-position" for="subtitle-position">Position</label>
+                      <select id="subtitle-position" class="strict-select">
+                        <option value="bottom" selected>Bottom</option>
+                        <option value="middle">Middle</option>
+                        <option value="top">Top</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+                <button type="button" class="btn scene-settings-link" data-open-settings="subtitles" data-sat-ru="Стиль и тайминг">Style and timing</button>
+              </div>
+              <div class="scene-panel" data-scene-panel="banner" hidden>
+                <div class="section-title" style="justify-content:space-between">
+                  <span id="txt-banner-title">Ad Banner</span>
+                  <label class="toggle-label"><input type="checkbox" id="banner-toggle" /> <span id="txt-enable-banner">Enable</span></label>
+                </div>
+                <div id="banner-fields" style="opacity:0.4;pointer-events:none">
+                  <button type="button" class="file-picker" id="pick-banner" aria-describedby="txt-banner-title">
+                    <span class="label" id="banner-label">Click to select a banner image or short video…</span>
+                  </button>
+                  <div class="banner-controls-row">
+                    <div class="field-group banner-size-group">
+                      <label class="field-label" id="txt-banner-width" for="banner-width">Width (px)</label>
+                      <input type="number" id="banner-width" min="20" max="2160" step="10" value="300" />
+                    </div>
+                    <div class="field-group banner-size-group">
+                      <label class="field-label" id="txt-banner-height" for="banner-height">Height (px)</label>
+                      <input type="number" id="banner-height" min="20" max="3840" step="10" value="150" />
+                    </div>
+                    <button class="btn btn-secondary" id="btn-reset-banner" disabled>Reset</button>
+                    <button class="btn btn-danger" id="btn-remove-banner" disabled>Remove Banner</button>
+                  </div>
+                  <label class="toggle-label"><input type="checkbox" id="banner-chroma-key" /> <span id="txt-banner-chroma-key">Auto chroma key: green background</span></label>
+                  <p class="hint" id="txt-banner-chroma-hint">Removes green automatically when enabled, including green details inside the banner.</p>
+                  <div class="banner-opacity-row">
+                    <div class="field-group banner-opacity-group">
+                      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+                        <label class="field-label" id="txt-banner-opacity" for="banner-opacity" style="margin-bottom:0;">Visibility</label>
+                        <span id="banner-opacity-value" style="font-size:12px; font-weight:bold; color:var(--accent, #ffc600);">100%</span>
+                      </div>
+                      <input type="range" id="banner-opacity" class="app-slider" min="0" max="100" step="5" value="100" style="width:100%;" />
+                    </div>
+                  </div>
+                  <div class="banner-interstitial-block">
+                    <div class="proxy-grid">
+                      <div class="field-group">
+                        <label class="field-label" id="txt-banner-mode" for="banner-mode">Show Mode</label>
+                        <select id="banner-mode" class="strict-select">
+                          <option value="overlay" selected>Always visible (overlay)</option>
+                          <option value="interstitial">Pause video &amp; play banner with sound</option>
+                        </select>
+                      </div>
+                      <div class="field-group">
+                        <label class="field-label" id="txt-banner-interval" for="banner-interval-sec">Pause every (sec)</label>
+                        <input type="number" id="banner-interval-sec" min="5" max="3600" step="5" value="60" />
+                      </div>
+                    </div>
+                    <p class="hint" id="txt-banner-interstitial-hint" style="margin-top:8px;">Pause mode (video banners only): every N seconds the clip pauses while the banner video plays once with its own sound — the pause lasts exactly as long as the banner video. Then the clip resumes where it stopped. Requires an interval shorter than the clip.</p>
+                  </div>
+                  <p class="hint" id="txt-banner-hint">The banner is overlaid on every clip for its full duration. Video banners loop automatically.</p>
+                </div>
+              </div>
+              <div class="scene-panel" data-scene-panel="cinema" hidden>
+                <div class="section-title" data-sat-ru="Кадр фильма">Movie frame</div>
+                <div class="field-group">
+                  <label class="field-label" id="txt-cinema-fill-label" for="cinema-fill-mode">Vertical Frame</label>
+                  <select id="cinema-fill-mode" class="strict-select">
+                    <option value="crop">Center Crop</option>
+                    <option value="blur">Blurred Background</option>
+                  </select>
+                </div>
+                <label class="toggle-label" style="margin-top:4px">
+                  <input type="checkbox" id="cinema-bg-toggle" />
+                  <span id="txt-cinema-bg-enabled">ADHD clip in parallel</span>
+                </label>
+                <div id="cinema-bg-fields" style="opacity:0.4;pointer-events:none">
+                  <p class="hint" id="cinema-bg-layout-hint" style="margin-top:8px">The movie excerpt and the ADHD clip play in parallel, each in its own rectangle. Drag and stretch both rectangles in the live preview below.</p>
+                  <div class="cinema-duration-row">
+                    <div class="field-group">
+                      <label class="field-label" id="txt-cinema-bg-canvas-fill" for="cinema-bg-canvas-fill">Empty Space Fill</label>
+                      <select id="cinema-bg-canvas-fill" class="strict-select">
+                        <option value="black">Black</option>
+                        <option value="blurMovie">Blurred movie frame</option>
+                        <option value="blurBg">Blurred ADHD frame</option>
+                      </select>
+                    </div>
+                    <div class="field-group">
+                      <label class="field-label" id="txt-cinema-bg-layer-order" for="cinema-bg-layer-order">On Top</label>
+                      <select id="cinema-bg-layer-order" class="strict-select">
+                        <option value="movieTop">Movie over ADHD</option>
+                        <option value="bgTop">ADHD over movie</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="cinema-duration-row">
+                    <div class="field-group">
+                      <label class="field-label" id="txt-cinema-clip-width" for="cinema-clip-width">Movie Width (px)</label>
+                      <input type="number" id="cinema-clip-width" min="20" max="2160" step="10" value="1080" />
+                    </div>
+                    <div class="field-group">
+                      <label class="field-label" id="txt-cinema-clip-height" for="cinema-clip-height">Movie Height (px)</label>
+                      <input type="number" id="cinema-clip-height" min="20" max="3840" step="10" value="960" />
+                    </div>
+                  </div>
+                  <div class="cinema-duration-row">
+                    <div class="field-group">
+                      <label class="field-label" id="txt-cinema-bg-width" for="cinema-bg-width">ADHD Width (px)</label>
+                      <input type="number" id="cinema-bg-width" min="20" max="2160" step="10" value="1080" />
+                    </div>
+                    <div class="field-group">
+                      <label class="field-label" id="txt-cinema-bg-height" for="cinema-bg-height">ADHD Height (px)</label>
+                      <input type="number" id="cinema-bg-height" min="20" max="3840" step="10" value="960" />
+                    </div>
+                  </div>
+                  <button type="button" class="btn btn-secondary" id="btn-reset-cinema-bg-layout">Reset Layout</button>
+                </div>
+              </div>
+            </div>
+            <div class="subtitle-preview-card">
+              <div class="subtitle-preview-head">
+                <span id="txt-live-preview-title">Live Preview</span>
+                <button type="button" class="btn" id="satisfying-preview-play" data-sat-ru="Пауза" hidden>Pause</button>
+                <span class="preview-drag-hint" id="preview-drag-hint" hidden>banner: drag to move · corner to resize</span>
+                <span class="preview-drag-hint" id="preview-drag-hint-cinema" hidden>movie &amp; ADHD: drag to move · handles to resize</span>
+              </div>
+              <div class="subtitle-preview-stage" id="subtitle-preview-stage">
+                <div class="subtitle-preview-frame" id="subtitle-preview-frame">
+                  <div class="cinema-preview-rect satisfying-base" id="satisfying-base-preview" style="display:none">
+                    <video id="satisfying-preview-media" muted loop playsinline></video>
+                  </div>
+                  <div class="cinema-preview-rect satisfying-layer" id="satisfying-frame-preview" style="display:none">
+                    <canvas id="satisfying-frame-canvas"></canvas>
+                  </div>
+                  <div class="satisfying-frame-guide" id="satisfying-frame-guide" style="display:none">
+                    <div class="satisfying-move-handle" id="satisfying-move-handle">⠿</div>
+                    <div class="banner-handle" data-axis="e"></div>
+                    <div class="banner-handle" data-axis="s"></div>
+                    <div class="banner-handle" data-axis="se"></div>
+                  </div>
+                  <div class="subtitle-preview-overlay" id="subtitle-preview-overlay">
+                    <span id="subtitle-preview-text">Это предпросмотр субтитров</span>
+                    <div class="subtitle-preview-handle" id="subtitle-preview-handle" title="Scale text"></div>
+                  </div>
+                  <div class="cinema-preview-rect cinema-preview-bg" id="cinema-bg-preview-item" style="display:none">
+                    <span class="cinema-preview-caption" id="cinema-bg-preview-caption">ADHD</span>
+                    <div class="banner-handle" data-axis="e" title="Stretch width"></div>
+                    <div class="banner-handle" data-axis="s" title="Stretch height"></div>
+                    <div class="banner-handle" data-axis="se" title="Resize"></div>
+                  </div>
+                  <div class="cinema-preview-rect cinema-preview-clip" id="cinema-clip-preview-item" style="display:none">
+                    <span class="cinema-preview-caption" id="cinema-clip-preview-caption">Movie</span>
+                    <div class="banner-handle" data-axis="e" title="Stretch width"></div>
+                    <div class="banner-handle" data-axis="s" title="Stretch height"></div>
+                    <div class="banner-handle" data-axis="se" title="Resize"></div>
+                  </div>
+                  <div class="banner-preview-item" id="banner-preview-item" style="display:none">
+                    <div class="banner-preview-media" id="banner-preview-media"></div>
+                    <div class="banner-handle" data-axis="e" title="Stretch width"></div>
+                    <div class="banner-handle" data-axis="s" title="Stretch height"></div>
+                    <div class="banner-handle" data-axis="se" title="Scale proportionally"></div>
+                  </div>
+                </div>
+                <button type="button" class="scene-split-divider" id="satisfying-divider" role="slider"
+                  aria-orientation="vertical" aria-label="Split boundary" hidden><span aria-hidden="true">↕</span></button>
+              </div>
+              <div class="satisfying-preview-timeline" id="satisfying-preview-timeline" hidden>
+                <input id="satisfying-preview-seek" type="range" min="0" max="450" value="0" aria-label="Preview position" />
+                <output id="satisfying-preview-position" for="satisfying-preview-seek"></output>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section class="settings-page" id="settings-stats" data-settings-page="stats" hidden>
+          <div class="settings-section">
+            <div class="section-title" id="txt-stats-title">Statistics</div>
+            <div class="stats-grid">
+              <div class="stat-card">
+                <div class="stat-value" id="stat-total">0</div>
+                <div class="stat-label" id="txt-stat-total">Total Videos</div>
+              </div>
+              <div class="stat-card">
+                <div class="stat-value" id="stat-time">0m</div>
+                <div class="stat-label" id="txt-stat-time">Total Render Time</div>
+              </div>
+              <div class="stat-card">
+                <div class="stat-value" id="stat-avg">0s</div>
+                <div class="stat-label" id="txt-stat-avg">Avg Per Video</div>
+              </div>
+              <div class="stat-card">
+                <div class="stat-value" id="stat-last">—</div>
+                <div class="stat-label" id="txt-stat-last">Last Run</div>
+              </div>
+            </div>
+            <button class="btn btn-secondary" id="btn-reset-stats" style="margin-top:16px;font-size:10px;padding:8px 14px;">Reset Statistics</button>
+          </div>
+        </section>
       </div>
     </div>
 
@@ -692,7 +952,10 @@
   </div>
 
   <script src="sharp-select.js?v=20260716a"></script>
+  <script src="satisfying-physics.js"></script>
+  <script src="satisfying-engine.js"></script>
   <script src="app.js?v=20260716a"></script>
+  <script src="satisfying-panel.js"></script>
   <script src="tiktok.js"></script>
   <script src="tiktok-queue.js"></script>
 </body>

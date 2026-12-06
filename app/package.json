@@ -1,6 +1,6 @@
 {
   "name": "shotshorts",
-  "version": "2.2.2",
+  "version": "2.3.0",
   "description": "Short video generator from long videos with ADHD background footage",
   "main": "main.js",
   "author": "Deruk0",
@@ -26,11 +26,10 @@
     "socks-proxy-agent": "^8.0.5"
   },
   "devDependencies": {
-    "electron": "^31.7.7",
-    "electron-builder": "^25.1.8"
+    "electron": "45.6.1",
+    "electron-builder": "^26.18.0"
   },
   "build": {
-    "electronVersion": "31.7.7",
     "compression": "store",
     "npmRebuild": false,
     "directories": {
@@ -68,15 +67,11 @@
           ]
         }
       ],
-      "sign": null,
-      "signDlls": false,
+      "signExecutable": false,
       "icon": "icon.png"
     },
     "portable": {
       "artifactName": "${productName} ${version}.${ext}"
-    },
-    "electronDownload": {
-      "mirror": "https://npmmirror.com/mirrors/electron/"
     }
   }
 }

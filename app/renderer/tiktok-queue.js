@@ -4,6 +4,8 @@
   const api = window.api.tiktok.queue;
   const strings = {
     ru: {
+      uploadedAccounts: 'Уже загружен на', multiAccountHint: 'После загрузки можно открыть настройки и выбрать другой аккаунт. История отправок сохраняется; повторная отправка на тот же аккаунт заблокирована.',
+      queue_account_already_uploaded: 'Этот ролик уже загружен на выбранный аккаунт.',
       statisticsTitle: 'Статистика TikTok', statisticsRefresh: 'Обновить статистику', statisticsEmpty: 'Статистика за этот период ещё не загружалась.',
       statisticsScope: 'Общие показатели аккаунта за выбранный период из аналитики TikTok Studio.',
       statisticsUpdated: 'Статистика сохранена.', statisticsWorking: 'Обновляю статистику. Если загружается ролик, дождусь завершения его отправки.',
@@ -16,7 +18,7 @@
       scheduleApplied: 'Время публикаций обновлено у всех черновиков.',
       queue_no_drafts: 'В списке нет черновиков для изменения времени.',
       autoRemoveUploaded: 'Автоматически убирать из списка после подтверждённой загрузки в TikTok',
-      autoRemoveHint: 'Применяется к следующим загрузкам. Файлы на компьютере и ролики в TikTok сохраняются.',
+      autoRemoveHint: 'Применяется к следующим загрузкам. Для отправки одного ролика на несколько аккаунтов оставьте автоудаление выключенным. Файлы и публикации сохраняются.',
       openVideo: 'Открыть видео', videoOpened: 'Видео открыто в видеоплеере.',
       video_file_missing: 'Файл видео не найден. Возможно, он перемещён или удалён.',
       video_open_failed: 'Не удалось открыть видео. Проверьте установленный видеоплеер.',
@@ -87,6 +89,8 @@
       studio_interrupted_check_status: 'Загрузка прервана. Проверьте TikTok перед повторной отправкой.'
     },
     en: {
+      uploadedAccounts: 'Already uploaded to', multiAccountHint: 'After uploading, open settings and choose another account. Upload history is kept; sending to the same account again is blocked.',
+      queue_account_already_uploaded: 'This video has already been uploaded to the selected account.',
       statisticsTitle: 'TikTok statistics', statisticsRefresh: 'Refresh statistics', statisticsEmpty: 'Statistics for this period have not been loaded yet.',
       statisticsScope: 'Overall account metrics for the selected period from TikTok Studio analytics.',
       statisticsUpdated: 'Statistics saved.', statisticsWorking: 'Refreshing statistics. Any active video upload will finish first.',
@@ -99,7 +103,7 @@
       scheduleApplied: 'Publication times updated for all drafts.',
       queue_no_drafts: 'There are no drafts to reschedule.',
       autoRemoveUploaded: 'Automatically remove from this list after confirmed upload to TikTok',
-      autoRemoveHint: 'Applies to future uploads. Local files and videos on TikTok are kept.',
+      autoRemoveHint: 'Applies to future uploads. Leave automatic removal off to send one video to several accounts. Local files and TikTok posts are kept.',
       openVideo: 'Open video', videoOpened: 'Video opened in your video player.',
       video_file_missing: 'Video file not found. It may have been moved or deleted.',
       video_open_failed: 'Could not open the video. Check your installed video player.',
@@ -162,6 +166,9 @@
   let modalOpen = false;
   let dirty = false;
   let busy = false;
+  let refreshPromise;
+  let refreshPending = false;
+  const isVisible = () => root.closest('.tab-content').style.display !== 'none';
   const tr = (key) => strings[lang][key] || strings.en[key] || key;
   const el = (tag, text, cls) => { const node = document.createElement(tag); if (text) node.textContent = text; if (cls) node.className = cls; return node; };
   const $ = (id) => document.getElementById(`tq-${id}`);
@@ -176,6 +183,14 @@
     if (!Number.isFinite(date.getTime()) || localValue(date.toISOString()) !== value) throw new Error('invalid_schedule_time');
     return date.toISOString();
   };
+  function timingError(scheduledAt) {
+    const time = Date.parse(scheduledAt);
+    if (!Number.isFinite(time)) return 'invalid_schedule_time';
+    if (time < Date.now() + 15 * 60000) return 'studio_schedule_too_soon';
+    if (time % (5 * 60000)) return 'schedule_requires_five_minutes';
+    return '';
+  }
+  const readyDraft = item => item.status === 'draft' && item.scheduledAt && item.account && item.settings.privacy && !timingError(item.scheduledAt);
   function field(parent, name, type, value = '') {
     const group = el('div', '', 'field-group'); const id = `tq-${parent.id}-${name}`;
     const label = el('label', tr(name), 'field-label'); label.htmlFor = id;
@@ -327,7 +342,12 @@
     })); hashtags.append(hashtagActions);
     const close = button('close', () => dialog.close());
     dialog.addEventListener('cancel', event => { if (saving) event.preventDefault(); });
-    dialog.addEventListener('close', () => { modalOpen = false; dialog.remove(); if (!dirty) render(); });
+    dialog.addEventListener('close', () => {
+      modalOpen = false;
+      window.SharpSelect?.disposeWithin(dialog);
+      dialog.remove();
+      if (!dirty) render();
+    });
     columns.append(captions, hashtags); dialog.append(heading, columns, message, error, close); root.append(dialog);
     window.SharpSelect?.mountAll(dialog); dialog.showModal();
   }
@@ -363,6 +383,12 @@
     catch (error) { alert.textContent = tr(error.message); status.textContent = ''; }
     finally { busy = false; root.classList.remove('queue-busy'); if (!dirty && !modalOpen) render(); }
   }
+  function replaceStatisticsCard(card) {
+    const replacement = statisticsCard();
+    window.SharpSelect?.disposeWithin(card);
+    card.replaceWith(replacement);
+    window.SharpSelect?.mountAll(replacement);
+  }
   function statisticsCard() {
     const card = el('section', '', 'tiktok-card queue-statistics');
     card.append(el('h3', tr('statisticsTitle'), 'tiktok-block-title'), el('p', tr('statisticsScope'), 'hint'));
@@ -376,7 +402,7 @@
     choice.value = statisticsAccountId || ''; choice.disabled = !available.length;
     choice.addEventListener('change', () => {
       statisticsAccountId = choice.value;
-      const replacement = statisticsCard(); card.replaceWith(replacement); window.SharpSelect?.mountAll(replacement);
+      replaceStatisticsCard(card);
     });
     group.append(label, choice); tools.append(group);
     const periodGroup = el('div', '', 'field-group');
@@ -386,13 +412,13 @@
     period.value = String(statisticsDays);
     period.addEventListener('change', () => {
       statisticsDays = Number(period.value);
-      const replacement = statisticsCard(); card.replaceWith(replacement); window.SharpSelect?.mountAll(replacement);
+      replaceStatisticsCard(card);
     });
     periodGroup.append(periodLabel, period); tools.append(periodGroup);
     const update = button('statisticsRefresh', () => perform(async () => {
       status.textContent = tr('statisticsWorking');
       statistics = await result(api.refreshStatistics({ id: choice.value, days: statisticsDays }));
-      const replacement = statisticsCard(); card.replaceWith(replacement); window.SharpSelect?.mountAll(replacement);
+      if (dirty || modalOpen) replaceStatisticsCard(card);
       status.textContent = tr('statisticsUpdated');
     }));
     update.disabled = !available.length; tools.append(update); card.append(tools);
@@ -423,8 +449,10 @@
   }
 
   function render() {
+    if (!isVisible()) return;
     const scroller = root.closest('.tab-content');
     const scrollTop = scroller?.scrollTop;
+    window.SharpSelect?.disposeWithin(root);
     root.replaceChildren(el('div', tr('heading'), 'section-title'), el('p', tr('intro'), 'hint'));
     const connection = el('section', '', 'tiktok-card queue-connection');
     const connectionInfo = el('div'); connectionInfo.append(el('h3', tr('connection'), 'tiktok-block-title'), el('p', tr('login'), 'hint'));
@@ -479,11 +507,11 @@
     const templateActions = el('div', '', 'tiktok-actions'); form.append(templateActions);
     templateActions.append(button('saveTemplate', () => perform(async () => {
       data = await result(api.template({ ...defaults.read(), firstAt: isoValue(first.value), intervalMinutes: Number(interval.value), autoUpload: auto.checked }));
-      dirty = false; render();
+      dirty = false;
     }), 'btn btn-primary'));
     const applySchedule = button('applySchedule', () => perform(async () => {
       data = await result(api.template({ ...defaults.read(), firstAt: isoValue(first.value), intervalMinutes: Number(interval.value), autoUpload: auto.checked, applySchedule: true }));
-      dirty = false; status.textContent = tr('scheduleApplied'); render();
+      dirty = false; status.textContent = tr('scheduleApplied');
     }));
     applySchedule.disabled = !data.items.some(item => item.status === 'draft');
     templateActions.append(applySchedule);
@@ -497,26 +525,31 @@
     workspace.append(details);
     const plan = el('section', '', 'tiktok-card queue-plan'); workspace.append(plan);
     const planHeading = el('div', '', 'queue-plan-heading'); planHeading.append(el('h3', tr('clips'), 'tiktok-block-title'), el('span', String(data.items.length), 'queue-count')); plan.append(planHeading);
-    plan.append(el('p', tr('removeLocalHint'), 'hint'));
+    plan.append(el('p', tr('removeLocalHint'), 'hint'), el('p', tr('multiAccountHint'), 'hint'));
     const list = el('div', '', 'queue-list'); plan.append(list);
     if (!data.items.length) list.append(el('p', tr('empty'), 'hint'));
     for (const item of data.items) {
       const card = el('div', '', 'queue-item'); card.dataset.id = item.id;
       const itemHeading = el('div', '', 'queue-item-heading'); itemHeading.append(el('div', item.name, 'field-label'), el('span', tr(item.status), 'queue-state')); card.append(itemHeading);
       card.append(el('p', `${item.scheduledAt ? new Date(item.scheduledAt).toLocaleString(lang) : tr('localOnly')} · ${tr(item.settings.privacy || 'choose')}${item.account ? ` · @${item.account}` : ''}`, 'hint'));
+      const deliveries = item.deliveries?.length ? item.deliveries : item.status === 'scheduled' && item.account ? [{ account: item.account, scheduledAt: item.scheduledAt }] : [];
+      for (const delivery of deliveries) {
+        card.append(el('p', `${tr('uploadedAccounts')}: @${delivery.account}${delivery.scheduledAt ? ` · ${new Date(delivery.scheduledAt).toLocaleString(lang)}` : ''}`, 'hint'));
+      }
       if (item.settings.title) card.append(el('p', item.settings.title, 'queue-caption'));
-      if (item.error) card.append(el('p', tr(item.error), 'warning'));
+      const itemError = item.error || (item.status === 'draft' && item.scheduledAt && timingError(item.scheduledAt));
+      if (itemError) card.append(el('p', tr(itemError), 'warning'));
       if (item.accountCheck) card.append(el('p', `${tr('expectedAccount')}: @${item.accountCheck.expected} · ${tr('actualAccount')}: ${item.accountCheck.actual ? `@${item.accountCheck.actual}` : tr('unknownAccount')}`, 'hint'));
       for (const warning of item.receipt?.warnings || []) card.append(el('p', tr(warning), 'hint'));
       const actions = el('div', '', 'tiktok-actions'); card.append(actions);
       actions.append(button('openVideo', () => perform(async () => {
         await result(api.openVideo(item.id)); status.textContent = tr('videoOpened');
       })));
-      if (item.status === 'draft') {
+      if (['draft', 'scheduled'].includes(item.status)) {
         actions.append(button('edit', () => { if (!canLeave()) return; selected = item.id; dirty = false; render(); document.getElementById('tq-editor')?.scrollIntoView({ block: 'nearest' }); }));
       }
       if (['draft', 'ready', 'scheduled', 'needs_attention'].includes(item.status)) {
-        actions.append(button('remove', () => perform(async () => { if (!canLeave()) return; data = await result(api.remove(item.id)); if (selected === item.id) selected = null; render(); })));
+        actions.append(button('remove', () => perform(async () => { if (!canLeave()) return; data = await result(api.remove(item.id)); if (selected === item.id) selected = null; })));
       }
       if (item.status === 'needs_attention') {
         card.append(el('p', tr('reconcile'), 'hint'));
@@ -524,7 +557,7 @@
           data = await result(api.reconcile({ id: item.id, status: nextState }));
         })));
       }
-      if (selected === item.id && item.status === 'draft') {
+      if (selected === item.id && ['draft', 'scheduled'].includes(item.status)) {
         const editor = el('div', '', 'queue-editor'); editor.id = 'tq-editor';
         const at = field(editor, 'scheduledAt', 'datetime-local', localValue(item.scheduledAt));
         const fields = settingsFields(editor, { ...item.settings, account: item.account }, item);
@@ -532,7 +565,7 @@
         row.append(button('save', () => perform(async () => {
           const { account, ...settings } = fields.read();
           data = await result(api.update({ id: item.id, account, settings, scheduledAt: isoValue(at.value) }));
-          dirty = false; selected = null; render();
+          dirty = false; selected = null;
         }), 'btn btn-primary'), button('close', () => { selected = null; dirty = false; render(); }));
         editor.addEventListener('input', markDirty);
         editor.append(row); card.append(editor);
@@ -547,15 +580,22 @@
     }));
     const consent = checkbox(root, 'consent'); delivery.append(consent.parentElement);
     const actions = el('div', '', 'tiktok-actions');
+    const needsReview = data.items.some(item => item.status === 'needs_attention');
     const send = button('send', () => perform(async () => {
       if (dirty) throw new Error('changed');
-      const ids = data.items.filter((item) => item.status === 'draft' && item.scheduledAt && item.settings.privacy && item.account).map((item) => item.id);
-      data = await result(api.send({ ids, consent: consent.checked })); render();
+      const ids = data.items.filter(readyDraft).map(item => item.id);
+      if (!ids.length) throw new Error('studio_schedule_too_soon');
+      data = await result(api.send({ ids, consent: consent.checked }));
     }), 'btn btn-primary');
     send.id = 'tq-send';
-    send.disabled = true; consent.addEventListener('change', () => { send.disabled = !consent.checked || dirty || !data.items.some((item) => item.status === 'draft' && item.scheduledAt && item.account && item.settings.privacy); });
+    consent.disabled = needsReview;
+    send.disabled = true; consent.addEventListener('change', () => { send.disabled = !consent.checked || dirty || !data.items.some(readyDraft); });
     actions.append(send, button('pause', () => perform(async () => { data = await result(api.pause()); })));
-    if (data.paused) actions.append(button('resume', () => perform(async () => { data = await result(api.resume()); })));
+    if (data.paused) {
+      const resume = button('resume', () => perform(async () => { data = await result(api.resume()); }));
+      resume.disabled = needsReview;
+      actions.append(resume);
+    }
     delivery.append(actions);
     if (data.paused) delivery.append(el('p', tr('paused'), 'hint'));
     connectionInfo.append(status, alert);
@@ -564,7 +604,7 @@
     // Restore after controls are mounted; the browser clamps only at the new end.
     if (scroller) scroller.scrollTo({ top: scrollTop, behavior: 'instant' });
   }
-  async function refresh() {
+  async function refreshVisiblePlan() {
     try {
       const [plan, savedAccounts, savedStatistics] = await Promise.all([result(api.get()), result(api.accounts()), result(api.statistics()).catch(() => null)]);
       data = plan; accounts = savedAccounts;
@@ -572,11 +612,24 @@
       else alert.textContent = tr('statistics_storage_error');
       if (!dirty && !busy && !modalOpen) render();
     }
-    catch (error) { alert.textContent = tr(error.message); if (!alert.isConnected) root.append(alert); }
+    catch (error) { alert.textContent = tr(error.message); if (isVisible() && !alert.isConnected) root.append(alert); }
+  }
+  function refresh() {
+    if (!isVisible()) return;
+    if (refreshPromise) {
+      refreshPending = true;
+      return refreshPromise;
+    }
+    refreshPromise = (async () => {
+      do {
+        refreshPending = false;
+        await refreshVisiblePlan();
+      } while (refreshPending && isVisible());
+    })().finally(() => { refreshPromise = null; });
+    return refreshPromise;
   }
   window.TikTokQueuePanel = { refresh, setLanguage(value) { lang = value === 'ru' ? 'ru' : 'en'; if (!dirty && !modalOpen) render(); } };
   const unsubscribe = api.onChanged(refresh);
   window.addEventListener('beforeunload', unsubscribe);
   window.TikTokQueuePanel.setLanguage(typeof uiLang === 'string' ? uiLang : 'en');
-  refresh();
 })();

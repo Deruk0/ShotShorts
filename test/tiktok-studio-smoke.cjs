@@ -141,6 +141,18 @@ const { createStudioDriver, prepareStudioPage, confirmScheduled, localSchedule, 
     await waitForStudioReady(page, new AbortController().signal, { timeoutMs: 300, stableMs: 0 });
     assert.equal(await page.locator('#publish').isEnabled(), false);
     fixtureHtml = html;
+    await page.locator('input[name="postSchedule"]').evaluate(input => { input.disabled=true; });
+    await assert.rejects(waitForStudioReady(page, new AbortController().signal, { timeoutMs: 100, stableMs: 0 }), /studio_upload_not_ready/);
+    const cancelDisabled = new AbortController();
+    const waitingDisabled = assert.rejects(waitForStudioReady(page, cancelDisabled.signal), error => error.name === 'AbortError');
+    cancelDisabled.abort(); await waitingDisabled;
+    await page.locator('input[name="postSchedule"]').evaluate(input => {
+      input.disabled=false; const wrapper=document.createElement('label'); wrapper.hidden=true;
+      input.replaceWith(wrapper);wrapper.append(input);
+    });
+    await assert.rejects(waitForStudioReady(page, new AbortController().signal, { timeoutMs: 100, stableMs: 0 }), /studio_upload_not_ready/);
+    await page.locator('input[name="postSchedule"]').evaluate(input => input.remove());
+    await assert.rejects(waitForStudioReady(page, new AbortController().signal, { timeoutMs: 100, stableMs: 0 }), /studio_upload_not_ready/);
     const hiddenControls = html.replace('<input type="radio" name="postSchedule" value="schedule">',
       '<label>Запланировать публикацию<input type="radio" name="postSchedule" value="schedule" style="position:absolute;opacity:0;pointer-events:none"></label>')
       .replace('id="comment" checked', 'id="comment" checked style="position:absolute;opacity:0;pointer-events:none"');
@@ -167,7 +179,23 @@ const { createStudioDriver, prepareStudioPage, confirmScheduled, localSchedule, 
         }, 1200);
       };
       window.published=0;`);
-    const variants = [['original', html], ['hidden controls', hiddenControls], ['fields without IDs', idlessFields], ['hidden copies of date and time', hiddenCopies], ['already expanded settings', expanded], ['AI row without container class', changedClasses], ['delayed upload', delayedUpload], ['button enabled after configuration', configurationGated], ['nested disclosure text ignores mouse clicks', nestedDisclosure], ['publication footer covers disclosure', coveredDisclosure]];
+    const gatedSchedule = html.replace('window.published=0;', `
+      window.uploadComplete=false; window.scheduleClickedTooSoon=false;
+      const scheduleRadio=document.querySelector('input[name="postSchedule"]'); scheduleRadio.disabled=true;
+      scheduleRadio.addEventListener('click',()=>{if(!window.uploadComplete)window.scheduleClickedTooSoon=true;});
+      document.querySelector('input[type="file"]').onchange=()=>{
+        setTimeout(()=>{window.uploadComplete=true;scheduleRadio.disabled=false;},3000);
+      };
+      window.published=0;`);
+    const plainUploadStatus = html.replace('window.published=0;', `
+      window.uploadComplete=false; window.scheduleClickedTooSoon=false;
+      document.querySelector('input[name="postSchedule"]').addEventListener('click',()=>{if(!window.uploadComplete)window.scheduleClickedTooSoon=true;});
+      document.querySelector('input[type="file"]').onchange=()=>{
+        const status=document.createElement('div');status.textContent='Загрузка видео: 37,5%';document.body.append(status);
+        setTimeout(()=>{window.uploadComplete=true;status.remove();},3000);
+      };
+      window.published=0;`);
+    const variants = [['original', html], ['hidden controls', hiddenControls], ['fields without IDs', idlessFields], ['hidden copies of date and time', hiddenCopies], ['already expanded settings', expanded], ['AI row without container class', changedClasses], ['delayed upload', delayedUpload], ['schedule disabled during upload', gatedSchedule], ['plain upload status without ARIA', plainUploadStatus], ['button enabled after configuration', configurationGated], ['nested disclosure text ignores mouse clicks', nestedDisclosure], ['publication footer covers disclosure', coveredDisclosure]];
     const failures = [];
     let readback;
     for (const [name, markup] of variants) {
@@ -178,7 +206,8 @@ const { createStudioDriver, prepareStudioPage, confirmScheduled, localSchedule, 
         assert.equal(readback.title, settings.title); assert.equal(readback.comment, false); assert.equal(readback.aigc, true);
         assert.equal(await page.locator('input[name="postSchedule"]').isChecked(), true);
         assert.equal(await page.evaluate(() => window.published), 0);
-        if (name === 'delayed upload') assert.equal(await page.evaluate(() => window.uploadComplete), true);
+        if (['schedule disabled during upload', 'plain upload status without ARIA'].includes(name)) assert.equal(await page.evaluate(() => window.scheduleClickedTooSoon), false);
+        if (['delayed upload', 'schedule disabled during upload', 'plain upload status without ARIA'].includes(name)) assert.equal(await page.evaluate(() => window.uploadComplete), true);
       } catch (error) { failures.push(`${name}: ${error.message.split('\n')[0]}`); }
     }
     assert.deepEqual(failures, []);

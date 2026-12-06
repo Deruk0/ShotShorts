@@ -56,6 +56,7 @@ contextBridge.exposeInMainWorld('api', {
   openFolder: () => ipcRenderer.invoke('dialog:openFolder'),
   selectOutputFolder: () => ipcRenderer.invoke('dialog:selectOutputFolder'),
   probeMedia: (filePath, options) => ipcRenderer.invoke('media:probe', filePath, options),
+  satisfyingPreview: (filePath, folderMode) => ipcRenderer.invoke('media:satisfyingPreview', filePath, folderMode),
 
   startProcessing: (config) => ipcRenderer.invoke('process:start', config),
   cancelProcessing: () => ipcRenderer.send('process:cancel'),

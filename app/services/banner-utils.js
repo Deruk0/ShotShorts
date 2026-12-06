@@ -143,7 +143,7 @@ function buildBannerFilterStrings(inputIndex, layout, baseLabel = 'vsub', outLab
 }
 
 const INTERSTITIAL_MAX_WINDOWS = 30;
-const INTERSTITIAL_MIN_WINDOW_SEC = 0.5;
+const INTERSTITIAL_MIN_WINDOW_SEC = 1 / 30;
 // The pause lasts exactly as long as the banner video itself; this is only
 // a sanity guard against absurd files (1 hour).
 const INTERSTITIAL_MAX_WINDOW_SEC = 3600;
@@ -152,20 +152,20 @@ const INTERSTITIAL_MAX_WINDOW_SEC = 3600;
  * Plan the pause/play timeline for interstitial banners. Windows start at
  * `intervalSec`, `2 * intervalSec`, ... (never at t=0 — the first break
  * comes after a full interval of content). Each pause lasts exactly the
- * banner's own duration (`durationSec` — probed from the banner video);
- * pass null to use the raw value. Each entry keeps its timeline order so
- * video and audio segment graphs stay in sync.
+ * banner's own duration (`durationSec` — probed from the banner video).
+ * Each entry keeps its timeline order so video and audio stay in sync.
  */
 function planInterstitialSegments(chunkDuration, intervalSec, durationSec, maxWindows = INTERSTITIAL_MAX_WINDOWS) {
-  const total = Math.max(0, Number(chunkDuration) || 0);
-  const interval = Number(intervalSec) || 0;
+  const total = Number(chunkDuration);
+  const interval = Number(intervalSec);
+  const bannerDuration = Number(durationSec);
+  const segments = [];
+  if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(interval) || interval < INTERSTITIAL_MIN_WINDOW_SEC ||
+      !Number.isFinite(bannerDuration) || bannerDuration <= 0) return { segments, totalWindowSec: 0 };
   const windowDur = Math.min(
-    Math.max(0.5, Number(durationSec) || 0),
+    Math.max(INTERSTITIAL_MIN_WINDOW_SEC, bannerDuration),
     INTERSTITIAL_MAX_WINDOW_SEC
   );
-
-  const segments = [];
-  if (!(total > 0) || !(interval > 0)) return { segments: [], totalWindowSec: 0 };
 
   // Windows are scheduled on the CONTENT timeline (after every full interval
   // of playback). A pause freezes the content at its current frame — so the
@@ -174,12 +174,10 @@ function planInterstitialSegments(chunkDuration, intervalSec, durationSec, maxWi
   let prevContent = 0;
   let windowCount = 0;
   for (let start = interval; start < total - INTERSTITIAL_MIN_WINDOW_SEC && windowCount < maxWindows; start += interval) {
-    const winDur = Math.min(windowDur, total - start);
-    if (winDur < INTERSTITIAL_MIN_WINDOW_SEC) break;
-    if (start - prevContent > INTERSTITIAL_MIN_WINDOW_SEC) {
+    if (start > prevContent) {
       segments.push({ type: 'play', start: round2(prevContent), end: round2(start) });
     }
-    segments.push({ type: 'window', start: round2(start), duration: round2(winDur) });
+    segments.push({ type: 'window', start: round2(start), duration: round2(windowDur) });
     prevContent = start;
     windowCount += 1;
   }

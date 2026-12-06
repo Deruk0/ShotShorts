@@ -1,6 +1,6 @@
 const ffmpeg = require('fluent-ffmpeg');
 const fs = require('fs');
-const { runFfmpegCommand } = require('./cancellation');
+const { isAbortError, runFfmpegCommand } = require('./cancellation');
 
 // --- Tunable defaults -------------------------------------------------------
 const SCENE_WINDOW_SEC = 15;          // candidate action window length
@@ -14,7 +14,7 @@ const MIN_CANDIDATE_GAP_SEC = 20;     // action candidates must not overlap each
 const SNAP_CUT_TOLERANCE_SEC = 1.5;   // snap scene start to a nearby cut point
 const EDGE_TRIM_SEC = 0.25;           // generic safety trim
 const CANDIDATE_POOL_FACTOR = 3;      // ranking pool = factor * requested scenes
-const SCENE_CUT_SCORE_MIN = 0.4;      // scdet score above this counts as a hard cut
+const SCENE_CUT_SCORE_MIN = 8;        // scdet uses a 0–100 score, unlike select's scene expression
 const SCDET_FPS = 8;                  // scene detection sampling rate
 
 // --- Cinema clip duration limits (user-configurable) ------------------------
@@ -104,29 +104,10 @@ function parseEbur128(log) {
 }
 
 /**
- * Parse ffmpeg metadata=print output (frame + lavfi.scene_score pairs) into
- * cut timestamps: [{ time, score }]. Pure function.
+ * Parse the timestamps emitted for cuts that pass scdet's score threshold.
  */
 function parseSceneCuts(log) {
-  const cuts = [];
-  if (!log) return cuts;
-  const timeRe = /frame:[0-9]+\s+pts:[0-9]+\s+pts_time:([0-9]+\.?[0-9]*)/;
-  const scoreRe = /lavfi\.(?:scene_score|scd\.score)=([0-9]+\.?[0-9]*)/;
-  let pending = null;
-  for (const line of String(log).split(/\r?\n/)) {
-    const tMatch = timeRe.exec(line);
-    if (tMatch) {
-      if (pending) cuts.push(pending);
-      pending = { time: Number(tMatch[1]), score: 0 };
-      continue;
-    }
-    const sMatch = scoreRe.exec(line);
-    if (sMatch && pending) {
-      pending.score = Number(sMatch[1]);
-    }
-  }
-  if (pending) cuts.push(pending);
-  return cuts;
+  return Array.from(String(log ?? '').matchAll(/\blavfi\.scd\.time:\s*([\d.]+)\s*$/gm), match => ({ time: Number(match[1]) }));
 }
 
 /**
@@ -140,7 +121,7 @@ function parseSceneCuts(log) {
  */
 function scoreActionWindows(loudnessIntervals, sceneCuts, speechSegments, totalDuration, requested, windowSec = SCENE_WINDOW_SEC) {
   if (!Number.isFinite(totalDuration) || totalDuration <= 0 || requested <= 0) return [];
-  const winSec = Number.isFinite(windowSec) && windowSec > 0 ? windowSec : SCENE_WINDOW_SEC;
+  const winSec = Math.min(totalDuration, Number.isFinite(windowSec) && windowSec > 0 ? windowSec : SCENE_WINDOW_SEC);
   const speech = (Array.isArray(speechSegments) ? speechSegments : [])
     .map((s) => ({ start: Math.max(0, Number(s?.start) || 0), end: Number(s?.end) || 0 }))
     .filter((s) => s.end > s.start);
@@ -269,9 +250,10 @@ function snapDialogueSceneStart(scene, sceneCuts, totalDuration, prevSceneEnd = 
  */
 function buildActionScenes(energy, speechSegments, totalDuration, requested, lengthConfig = null) {
   const targetRaw = Number(lengthConfig?.targetSec);
-  const windowSec = Number.isFinite(targetRaw) && targetRaw > 0
+  const desiredWindowSec = Number.isFinite(targetRaw) && targetRaw > 0
     ? clamp(targetRaw, ACTION_WINDOW_MIN_SEC, ACTION_WINDOW_MAX_SEC)
     : SCENE_WINDOW_SEC;
+  const windowSec = Math.min(totalDuration, desiredWindowSec);
 
   const windows = scoreActionWindows(
     energy.loudnessIntervals,
@@ -293,43 +275,45 @@ function buildActionScenes(energy, speechSegments, totalDuration, requested, len
     // protects against degenerate slivers after snapping, scaled to the
     // window size (legacy behaviour: min(15/2, 7.5)).
     .filter((s) => s.end - s.start >= Math.min(windowSec / 2, 7.5))
-    .sort((a, b) => a.start - b.start);
+    .sort((a, b) => b.score - a.score || a.start - b.start);
 
   const dedup = [];
   for (const scene of scenes) {
-    const prev = dedup[dedup.length - 1];
-    if (prev && scene.start < prev.end + MIN_CANDIDATE_GAP_SEC) continue;
+    if (dedup.length >= requested) break;
+    if (dedup.some(other => scenesOverlap(scene, other, MIN_CANDIDATE_GAP_SEC))) continue;
     dedup.push(scene);
   }
-  return dedup.slice(0, Math.max(0, requested));
+  return dedup.sort((a, b) => a.start - b.start);
 }
 
 /**
  * ffmpeg passes over the source movie: loudness (ebur128) and visual cuts
  * (scene detection at reduced resolution). Cheap: video pass runs on 320x180.
  */
-async function analyzeMovieEnergy(sourceVideo, onProgress, signal) {
+async function analyzeMovieEnergy(sourceVideo, onProgress, signal, hasAudio = true) {
   const say = (msg) => { try { onProgress?.(msg); } catch {} };
 
-  say('Detecting action energy: loudness pass…');
-  const loudnessIntervals = await runEbur128(sourceVideo, signal);
-
-  say('Detecting action energy: scene-cut pass…');
-  const sceneCuts = await runSceneDetection(sourceVideo, signal);
+  const runPass = async (label, run) => {
+    say(`Detecting action energy: ${label} pass…`);
+    try { return await run(sourceVideo, signal); } catch (error) {
+      if (isAbortError(error) || signal?.aborted) throw error;
+      say(`${label} pass unavailable: ${error.message}`);
+      return [];
+    }
+  };
+  const loudnessIntervals = hasAudio ? await runPass('loudness', runEbur128) : [];
+  const sceneCuts = await runPass('scene-cut', runSceneDetection);
 
   return { loudnessIntervals, sceneCuts };
 }
 
 /**
- * Run an ffmpeg command capturing its combined stdout+stderr (filter tables
- * may print to either stream), then parse it with the supplied parser.
+ * Parse the FFmpeg filter's diagnostic output on stderr.
  * Reuses the shared runFfmpegCommand wrapper (abort + error formatting).
  */
 async function runFfmpegCapturingOutput(buildCommand, parser, signal, label) {
   const chunks = [];
-  const cmd = buildCommand()
-    .on('stdout', (line) => chunks.push(line + '\n'))
-    .on('stderr', (line) => chunks.push(line + '\n'));
+  const cmd = buildCommand().on('stderr', (line) => chunks.push(line + '\n'));
 
   try {
     await runFfmpegCommand(cmd, { signal });
@@ -344,7 +328,7 @@ function runEbur128(sourceVideo, signal) {
     () => ffmpeg(sourceVideo)
       .noVideo()
       .audioFilters(['ebur128=peak=true'])
-      .outputOptions(['-f', 'null'])
+      .outputOptions(['-nostats', '-f', 'null'])
       .output('-'),
     parseEbur128,
     signal,
@@ -353,14 +337,13 @@ function runEbur128(sourceVideo, signal) {
 }
 
 function runSceneDetection(sourceVideo, signal) {
-  // scdet (not select) prints a score for every frame; metadata=print:file=-
-  // dumps it to stdout. Low fps + small resolution keep the pass fast.
+  // scdet logs a timestamp only when it detects a cut above its threshold.
   return runFfmpegCapturingOutput(
     () => ffmpeg(sourceVideo)
-      .videoFilters([`fps=${SCDET_FPS},scale=320:180,scdet=threshold=8,metadata=print:file=-`])
-      .outputOptions(['-an', '-f', 'null'])
+      .videoFilters([`fps=${SCDET_FPS},scale=320:180,scdet=threshold=${SCENE_CUT_SCORE_MIN}`])
+      .outputOptions(['-nostats', '-an', '-f', 'null'])
       .output('-'),
-    (log) => parseSceneCuts(log).filter((cut) => cut.score >= SCENE_CUT_SCORE_MIN),
+    parseSceneCuts,
     signal,
     'Scene detection'
   );

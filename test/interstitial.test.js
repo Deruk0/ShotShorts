@@ -29,11 +29,12 @@ test('planInterstitialSegments never schedules a window at t=0 or past the clip 
   assert.equal(plan2.segments.filter((s) => s.type === 'window').length, 2);
 });
 
-test('planInterstitialSegments trims the last window to the clip end', () => {
+test('planInterstitialSegments plays a full banner even near the end of the clip', () => {
   const plan = planInterstitialSegments(62, 60, 5);
   const windows = plan.segments.filter((s) => s.type === 'window');
   assert.equal(windows.length, 1);
-  assert.equal(windows[0].duration, 2); // 62 - 60
+  assert.equal(windows[0].duration, 5);
+  assert.deepEqual(plan.segments.at(-1), { type: 'play', start: 60, end: 62 });
 });
 
 test('planInterstitialSegments skips short clips and bad input', () => {
@@ -43,14 +44,10 @@ test('planInterstitialSegments skips short clips and bad input', () => {
 });
 
 test('planInterstitialSegments uses the banner duration for the pause length', () => {
-  // A long banner (90s) pauses the whole remaining clip; trimmed at clip end.
   const plan = planInterstitialSegments(100, 40, 90);
   const windows = plan.segments.filter((s) => s.type === 'window');
   assert.ok(windows.length >= 1);
-  // No 30s cap anymore: window durations follow the banner length.
-  assert.ok(windows.every((w) => w.duration <= 90));
-  // Window trimmed to the clip end: window at 40 lasts min(90, 60) = 60.
-  assert.equal(windows[0].duration, 60);
+  assert.ok(windows.every((w) => w.duration === 90));
   assert.equal(plan.totalWindowSec, windows.reduce((sum, w) => sum + w.duration, 0));
 });
 

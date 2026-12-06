@@ -339,6 +339,7 @@ class GroqStoryAnalyzer {
     this.apiKeys = normalizeGroqApiKeys(this.custom ? [this.custom.apiKey] : apiKeys);
     this.proxy = proxy || null;
     this.modelChain = [];
+    this.modelChainIndex = 0;
     this._chainHasNext = false;
     // Selected by the caller per request kind (story search vs refinement);
     // the analysis flow is strictly sequential so an instance field is safe.
@@ -353,6 +354,7 @@ class GroqStoryAnalyzer {
   setModelChain(entries) {
     this.modelChain = (Array.isArray(entries) ? entries : [])
       .filter((entry) => entry && entry.baseUrl && entry.apiKey && entry.modelId);
+    this.modelChainIndex = 0;
     return this;
   }
 
@@ -363,6 +365,8 @@ class GroqStoryAnalyzer {
     };
     const agent = buildProxyAgent(this.proxy);
     if (agent) {
+      config.proxy = false;
+      config.httpAgent = agent;
       config.httpsAgent = agent;
     }
     return config;
@@ -662,7 +666,7 @@ class GroqStoryAnalyzer {
    * entry; the switch is sticky for all subsequent windows.
    */
   async _requestWindowWithChain(prompt, onProgress, label, signal) {
-    for (let index = 0; index < this.modelChain.length; index++) {
+    for (let index = this.modelChainIndex; index < this.modelChain.length; index++) {
       const entry = this.modelChain[index];
       this.custom = entry;
       this.apiKeys = normalizeGroqApiKeys([entry.apiKey]);
@@ -673,6 +677,7 @@ class GroqStoryAnalyzer {
         if (isAbortError(err) || isPayloadTooLargeError(err) || isJsonGenerationError(err)) throw err;
         const switchable = isRateLimitError(err) || isModelUnavailableError(err);
         if (switchable && this._chainHasNext) {
+          this.modelChainIndex = index + 1;
           onProgress?.(`${label}: model ${entry.name} is unavailable — switching to ${this.modelChain[index + 1].name}…`);
           continue;
         }

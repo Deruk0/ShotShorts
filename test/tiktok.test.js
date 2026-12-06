@@ -144,6 +144,30 @@ test('restart recovers a pending post instead of starting a duplicate', async (t
   assert.equal(h.calls[0].data.publish_id, 'saved');
 });
 
+test('an unknown status response preserves the pending publication record', async (t) => {
+  const state = initial(); state.lastPost = { publishId: 'saved', status: 'PROCESSING_UPLOAD' };
+  const h = harness({ initial: state, request: async () => ({ status: 200, data: { data: {} } }) });
+  await assert.rejects(h.service.status(), /invalid_publish_response/);
+  assert.deepEqual(h.saved().lastPost, state.lastPost);
+  await assert.rejects(h.service.publish({ ...input, filePath: await video(t) }), /post_pending_check_status/);
+  assert.equal(h.calls.length, 1);
+});
+
+test('configuration retries reading credentials and preserves state if a write fails', async () => {
+  let reads = 0;
+  let writes = 0;
+  const h = harness({ dependencies: { storage: {
+    read: async () => { if (++reads === 1) throw new Error('credentials_unreadable'); return {}; },
+    write: async () => { if (++writes === 1) throw new Error('disk_full'); }
+  } } });
+  await assert.rejects(h.service.state(), /credentials_unreadable/);
+  const credentials = { clientKey: 'key', clientSecret: 'secret' };
+  await assert.rejects(h.service.configure(credentials), /disk_full/);
+  assert.equal((await h.service.state()).clientKey, '');
+  assert.equal((await h.service.configure(credentials)).clientKey, 'key');
+  assert.equal(reads, 2);
+});
+
 test('configuration cannot silently move a connected account to another client', async () => {
   const h = harness();
   await assert.rejects(h.service.configure({ clientKey: 'another', clientSecret: 'another' }), /disconnect_before_configuring/);
